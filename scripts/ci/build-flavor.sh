@@ -212,8 +212,11 @@ fi
 export KBUILD_COMPILER_STRING="$(clang --version | head -n1)"
 CCW=clang; if [ "${USE_CCACHE:-1}" = 1 ] && have ccache; then CCW="ccache clang"; fi
 log "build: make -j$JOBS O=$OUT CC='$CCW'"
-make -j"$JOBS" O="$OUT" CC="$CCW" 2>&1 | tee "$OUT/build.log" | grep -E --line-buffered 'error:|Error [0-9]|LD      vmlinux$|OBJCOPY arch/arm64/boot/Image' || true
-[ "${PIPESTATUS[0]}" = 0 ] || die "kernel build failed (see $OUT/build.log)"
+set +e
+make -j"$JOBS" O="$OUT" CC="$CCW" 2>&1 | tee "$OUT/build.log" | grep -E --line-buffered 'error:|Error [0-9]|LD      vmlinux$|OBJCOPY arch/arm64/boot/Image'
+build_status=("${PIPESTATUS[@]}")
+set -e
+[ "${build_status[0]}" = 0 ] && [ "${build_status[1]}" = 0 ] || die "kernel build failed: make=${build_status[0]} tee=${build_status[1]} (see $OUT/build.log)"
 IMG="$OUT/arch/arm64/boot/Image"; [ -f "$IMG" ] || die "no Image"
 KREL="$(cat "$OUT/include/config/kernel.release")"
 
