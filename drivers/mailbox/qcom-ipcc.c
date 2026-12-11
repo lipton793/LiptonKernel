@@ -13,6 +13,7 @@
 #include <linux/platform_device.h>
 #include <linux/suspend.h>
 #include <linux/notifier.h>
+#include <linux/spinlock.h>
 
 #include <dt-bindings/mailbox/qcom-ipcc.h>
 
@@ -176,6 +177,9 @@ static int qcom_ipcc_mbox_send_data(struct mbox_chan *chan, void *data)
 	struct qcom_ipcc_chan_info *mchan = chan->con_priv;
 	u32 hwirq;
 
+	if (!mchan)
+		return -EINVAL;
+
 	hwirq = qcom_ipcc_get_hwirq(mchan->client_id, mchan->signal_id);
 	writel(hwirq, ipcc->base + IPCC_REG_SEND_ID);
 
@@ -184,6 +188,8 @@ static int qcom_ipcc_mbox_send_data(struct mbox_chan *chan, void *data)
 
 static void qcom_ipcc_mbox_shutdown(struct mbox_chan *chan)
 {
+	guard(spinlock_irqsave)(&chan->lock);
+
 	chan->con_priv = NULL;
 }
 
@@ -413,7 +419,6 @@ static int qcom_ipcc_remove(struct platform_device *pdev)
 	struct qcom_ipcc *ipcc = platform_get_drvdata(pdev);
 
 	unregister_pm_notifier(&ipcc->hibernate_notif_block);
-	disable_irq_wake(ipcc->irq);
 	irq_domain_remove(ipcc->irq_domain);
 
 	return 0;
