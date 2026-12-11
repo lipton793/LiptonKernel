@@ -80,7 +80,7 @@ log "flavor=$FLAVOR  clang: $(clang --version | head -1)"
 if [ "${ALLOW_OTHER_CLANG:-0}" != 1 ]; then
   clang --version | head -1 | grep -qF "$NEUTRON_CLANG_ID" || die "clang is not the pinned release toolchain ($NEUTRON_CLANG_ID, build $NEUTRON_BUILD); set CLANG_DIR to it or ALLOW_OTHER_CLANG=1 for a deliberate experiment"
 fi
-grep -qE '^SUBLEVEL = (17[5-9]|18[0-2])' Makefile || die "base is not 6.1.175..182"
+grep -qE '^SUBLEVEL = (17[5-9]|18[0-9]|19[0-9])' Makefile || die "base is not 6.1.175..199"
 grep -q '^CONFIG_SCHED_BORE=y' arch/arm64/configs/gki_defconfig || die "BORE missing from gki_defconfig"
 grep -q '^CONFIG_MQ_IOSCHED_ADIOS=y' arch/arm64/configs/gki_defconfig || die "ADIOS missing from gki_defconfig"
 if [ "${ALLOW_DIRTY:-0}" != "1" ]; then
@@ -171,10 +171,10 @@ fi
 # ---- 4. configure ------------------------------------------------------------------------
 C=./scripts/config
 mkdir -p "$OUT"
-cp evidence/boot-confirmed.config "$OUT/.config"
+cp evidence/boot-confirmed-6.1.182.config "$OUT/.config"
 CFG="$OUT/.config"
 make -s -j"$JOBS" O="$OUT" olddefconfig
-diff -u <(grep -E '^(CONFIG_|# CONFIG_)' evidence/boot-confirmed.config) <(grep -E '^(CONFIG_|# CONFIG_)' "$CFG") > "$OUT/config-diff.txt" || true
+diff -u <(grep -E '^(CONFIG_|# CONFIG_)' evidence/boot-confirmed-6.1.182.config) <(grep -E '^(CONFIG_|# CONFIG_)' "$CFG") > "$OUT/config-diff.txt" || true
 if [ -s "$OUT/config-diff.txt" ]; then
   log "config delta vs boot-confirmed.config ($(wc -l < "$OUT/config-diff.txt") lines; see $OUT/config-diff.txt):"
   cat "$OUT/config-diff.txt"
