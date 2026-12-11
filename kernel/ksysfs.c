@@ -26,6 +26,14 @@ static struct kobj_attribute _name##_attr = __ATTR_RO(_name)
 #define KERNEL_ATTR_RW(_name) \
 static struct kobj_attribute _name##_attr = __ATTR_RW(_name)
 
+/* Read-only feature marker for the root-based Lipton Manager. */
+static ssize_t lipton_manager_abi_show(struct kobject *kobj,
+				     struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "1\n");
+}
+KERNEL_ATTR_RO(lipton_manager_abi);
+
 /* current uevent sequence number */
 static ssize_t uevent_seqnum_show(struct kobject *kobj,
 				  struct kobj_attribute *attr, char *buf)
@@ -213,6 +221,7 @@ struct kobject *kernel_kobj;
 EXPORT_SYMBOL_GPL(kernel_kobj);
 
 static struct attribute * kernel_attrs[] = {
+	&lipton_manager_abi_attr.attr,
 	&fscaps_attr.attr,
 	&uevent_seqnum_attr.attr,
 #ifdef CONFIG_UEVENT_HELPER

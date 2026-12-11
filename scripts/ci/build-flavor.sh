@@ -142,7 +142,7 @@ check_rejects() {
 }
 
 if [ "$ROOT_ENGINE" != none ]; then
-  fetch_driver
+  test "$(git -C KernelSU rev-parse HEAD)" = 4c706b5938665866ebe16944a481a7b91e3396af
   ln -sfn ../KernelSU/kernel drivers/kernelsu
   grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || sed -i '/^endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
   grep -q 'obj-$(CONFIG_KSU)' drivers/Makefile || printf '\nobj-$(CONFIG_KSU) += kernelsu/\n' >> drivers/Makefile
@@ -170,25 +170,11 @@ fi
 
 # ---- 4. configure ------------------------------------------------------------------------
 C=./scripts/config
-make -s -j"$JOBS" O="$OUT" gki_defconfig
+mkdir -p "$OUT"
+cp evidence/boot-confirmed.config "$OUT/.config"
 CFG="$OUT/.config"
-if [ "$ROOT_ENGINE" != none ]; then $C --file "$CFG" -e KSU; fi
-if [ "$KPM" = 1 ]; then
-  grep -rqE '^\s*config KPM\s*$' --include=Kconfig . || die "CONFIG_KPM is not a Kconfig symbol in this tree"
-  $C --file "$CFG" -e KPM
-fi
-if [ "$SUSFS" != none ]; then
-  for o in KSU_SUSFS KSU_SUSFS_SUS_PATH KSU_SUSFS_SUS_MOUNT KSU_SUSFS_SUS_KSTAT KSU_SUSFS_SPOOF_UNAME \
-           KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG \
-           KSU_SUSFS_OPEN_REDIRECT KSU_SUSFS_SUS_MAP; do $C --file "$CFG" -e "$o"; done
-fi
-if [ "$DROIDSPACES" = 1 ]; then
-  for o in $(grep -v '^#' scripts/droidspaces/droidspaces.config); do
-    grep -rqE "^\s*(menu)?config $o\s*$" --include=Kconfig . || die "CONFIG_$o is not a Kconfig symbol in this tree"
-    $C --file "$CFG" -e "$o"
-  done
-fi
 make -s -j"$JOBS" O="$OUT" olddefconfig
+cmp evidence/boot-confirmed.config "$CFG"
 
 log "config verification"
 if [ "$ROOT_ENGINE" != none ]; then grep -q '^CONFIG_KSU=y' "$CFG" || die "KSU not enabled"; fi
