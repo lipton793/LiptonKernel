@@ -2716,4 +2716,12 @@ char* LZ4_slideInputBuffer (void* state)
     return (char *)(uptrval)((LZ4_stream_t*)state)->internal_donotuse.dictionary;
 }
 
+
+/* Standard Linux 6.1 GKI LZ4 decompression exports (required by HyperOS 4 CN node_cache.ko) */
+EXPORT_SYMBOL(LZ4_decompress_safe);
+EXPORT_SYMBOL(LZ4_decompress_safe_partial);
+EXPORT_SYMBOL(LZ4_setStreamDecode);
+EXPORT_SYMBOL(LZ4_decompress_safe_continue);
+EXPORT_SYMBOL(LZ4_decompress_safe_usingDict);
+
 #endif   /* LZ4_COMMONDEFS_ONLY */
