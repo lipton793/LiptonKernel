@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-2.0
 /*
  * LiptonKernel 6.1.194 Rescue Framebuffer Console (/dev/lipton_fb)
+ * + Early AMOLED Panic Dumper (kmsg_dumper for KMSG_DUMP_PANIC).
  *
  * Maps ABL's continuous splash framebuffer (0xe3940000, 1220x2712 ARGB8888,
- * DT node "splash_region" which is map non-reusable System RAM on Peridot 6.1)
- * using memremap(MEMREMAP_WB) + dcache_clean_poc() ONLY while opened by
- * /lipton_rescue/ userspace. Releases cleanly on close() before msm_drm loads.
+ * DT node "splash_region" = map non-reusable System RAM on Peridot 6.1)
+ * via memremap(MEMREMAP_WB) + dcache_clean_poc() ONLY while opened by
+ * /lipton_rescue/ userspace or during kernel panic.
  * Zero KMI/ABI struct or symbol changes.
  */
 #include <linux/module.h>
@@ -20,6 +21,8 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/font.h>
+#include <linux/kmsg_dump.h>
+#include <linux/delay.h>
 #include <asm/cacheflush.h>
 
 #define LFB_W        1220
@@ -34,6 +37,7 @@
 #define LFB_ROWS     ((LFB_H - 2 * LFB_PAD_Y) / LFB_GH)   /* 79 rows */
 
 #define COL_BG       0xFF0B1020U
+#define COL_PANIC_BG 0xFF1F0606U
 #define COL_BANNER   0xFF101828U
 #define COL_FG       0xFFE8F0FFU
 #define COL_CYAN     0xFF38BDF8U
@@ -210,7 +214,6 @@ static void lfb_putc(unsigned char ch)
 		cur_row = 0;
 		break;
 	case 'B':
-		/* Bottom overlay banner mode: keep POCO logo intact! */
 		cur_bg = COL_BANNER;
 		cur_fg = COL_FG;
 		lfb_fill_rect(0, LFB_PAD_Y + 69 * LFB_GH - 12, LFB_W, 8 * LFB_GH + 24, COL_BANNER);
@@ -219,7 +222,6 @@ static void lfb_putc(unsigned char ch)
 		cur_row = 69;
 		break;
 	case 'Z':
-		/* Erase bottom overlay banner cleanly back to black before handing to Android */
 		lfb_fill_rect(0, LFB_PAD_Y + 69 * LFB_GH - 16, LFB_W, 9 * LFB_GH + 32, 0xFF000000U);
 		cur_col = 0;
 		cur_row = 0;
@@ -245,6 +247,72 @@ static void lfb_putc(unsigned char ch)
 	}
 	esc_state = 0;
 }
+
+static void lfb_puts_raw(const char *s)
+{
+	while (*s)
+		lfb_putc((unsigned char)*s++);
+}
+
+static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason reason)
+{
+	static char kbuf[8192];
+	struct kmsg_dump_iter iter;
+	size_t len = 0, i;
+
+	if (reason != KMSG_DUMP_PANIC)
+		return;
+
+	if (!lfb_font)
+		lfb_font = find_font("VGA8x16");
+	if (!lfb_font)
+		lfb_font = get_default_font(LFB_W, LFB_H, 0xFFFFFFFFU, 0xFFFFFFFFU);
+	if (!lfb_base) {
+		lfb_base = phys_to_virt(lfb_phys);
+		lfb_is_wb = true;
+	}
+	if (!lfb_base || !lfb_font)
+		return;
+
+	esc_state = 0;
+	dirty_y0 = LFB_H;
+	dirty_y1 = 0;
+	lfb_clear_full(COL_PANIC_BG);
+	cur_fg = COL_RED;
+	lfb_puts_raw("====================================================================\n");
+	lfb_puts_raw("  LIPTONKERNEL 6.1.194 EARLY KERNEL PANIC DUMP (HOLDING 12s)\n");
+	lfb_puts_raw("====================================================================\n\n");
+	cur_fg = COL_FG;
+
+	kmsg_dump_rewind(&iter);
+	if (kmsg_dump_get_buffer(&iter, false, kbuf, sizeof(kbuf) - 1, &len) && len > 0) {
+		size_t start = 0;
+		int lines = 0;
+
+		/* Show the last ~65 lines so panic message & call trace fit on screen */
+		for (i = len; i > 0; i--) {
+			if (kbuf[i - 1] == '\n') {
+				if (++lines > 65) {
+					start = i;
+					break;
+				}
+			}
+		}
+		for (i = start; i < len; i++)
+			lfb_putc((unsigned char)kbuf[i]);
+	} else {
+		lfb_puts_raw("  (kmsg_dump_get_buffer returned empty)\n");
+	}
+	lfb_flush_dirty();
+
+	for (i = 0; i < 120; i++)
+		mdelay(100);
+}
+
+static struct kmsg_dumper lfb_dumper = {
+	.dump       = lfb_panic_dump,
+	.max_reason = KMSG_DUMP_PANIC,
+};
 
 static int lfb_open(struct inode *inode, struct file *filp)
 {
@@ -354,7 +422,9 @@ static int __init lipton_rescue_fb_init(void)
 		of_node_put(rmem);
 	}
 
-	pr_info("lipton_rescue_fb: splash fb @ %pa (size 0x%zx)\n", &lfb_phys, lfb_size);
+	kmsg_dump_register(&lfb_dumper);
+	pr_info("lipton_rescue_fb: splash fb @ %pa (size 0x%zx) + panic dumper ready\n",
+		&lfb_phys, lfb_size);
 	return misc_register(&lfb_misc);
 }
 device_initcall(lipton_rescue_fb_init);
