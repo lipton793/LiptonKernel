@@ -23,6 +23,7 @@
 #include <linux/font.h>
 #include <linux/kmsg_dump.h>
 #include <linux/delay.h>
+#include <linux/panic.h>
 #include <asm/cacheflush.h>
 
 #define LFB_W        1220
@@ -256,9 +257,9 @@ static void lfb_puts_raw(const char *s)
 
 static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason reason)
 {
-	static char kbuf[8192];
+	static char kbuf[16384];
 	struct kmsg_dump_iter iter;
-	size_t len = 0, i;
+	size_t len = 0, i, cut_len;
 
 	if (reason != KMSG_DUMP_PANIC)
 		return;
@@ -280,7 +281,7 @@ static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason rea
 	lfb_clear_full(COL_PANIC_BG);
 	cur_fg = COL_RED;
 	lfb_puts_raw("====================================================================\n");
-	lfb_puts_raw("  LIPTONKERNEL 6.1.194 EARLY KERNEL PANIC DUMP (HOLDING 12s)\n");
+	lfb_puts_raw("  LIPTONKERNEL 6.1.194 KERNEL PANIC DUMP (AUTO-REBOOT IN 10s)\n");
 	lfb_puts_raw("====================================================================\n\n");
 	cur_fg = COL_FG;
 
@@ -289,24 +290,38 @@ static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason rea
 		size_t start = 0;
 		int lines = 0;
 
-		/* Show the last ~65 lines so panic message & call trace fit on screen */
-		for (i = len; i > 0; i--) {
+		kbuf[len] = '\0';
+		/* Strip trailing SMP "VendorHooks: CPUx: stopping" IPI flood so real panic is shown */
+		cut_len = len;
+		{
+			char *stop_pos = strstr(kbuf, "VendorHooks: CPU");
+			if (!stop_pos)
+				stop_pos = strstr(kbuf, "SMP: stopping secondary CPUs");
+			if (stop_pos && (size_t)(stop_pos - kbuf) > 256)
+				cut_len = (size_t)(stop_pos - kbuf);
+		}
+
+		for (i = cut_len; i > 0; i--) {
 			if (kbuf[i - 1] == '\n') {
-				if (++lines > 65) {
+				if (++lines > 62) {
 					start = i;
 					break;
 				}
 			}
 		}
-		for (i = start; i < len; i++)
+		for (i = start; i < cut_len; i++)
 			lfb_putc((unsigned char)kbuf[i]);
 	} else {
 		lfb_puts_raw("  (kmsg_dump_get_buffer returned empty)\n");
 	}
 	lfb_flush_dirty();
 
-	for (i = 0; i < 120; i++)
+	for (i = 0; i < 100; i++)
 		mdelay(100);
+
+	/* Ensure device auto-reboots instead of hanging forever when panic_timeout == 0 */
+	if (panic_timeout == 0)
+		panic_timeout = 1;
 }
 
 static struct kmsg_dumper lfb_dumper = {
