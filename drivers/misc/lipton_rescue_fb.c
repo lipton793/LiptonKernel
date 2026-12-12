@@ -2,9 +2,10 @@
 /*
  * LiptonKernel 6.1.194 Rescue Framebuffer Console (/dev/lipton_fb)
  *
- * Maps ABL's continuous splash framebuffer (0xe3940000, 1220x2712 ARGB8888)
- * ONLY while opened by /lipton_rescue/ userspace. Releases ioremap immediately
- * on close() so msm_drm takes over seamlessly during normal Android boot.
+ * Maps ABL's continuous splash framebuffer (0xe3940000, 1220x2712 ARGB8888,
+ * DT node "splash_region" which is map non-reusable System RAM on Peridot 6.1)
+ * using memremap(MEMREMAP_WB) + dcache_clean_poc() ONLY while opened by
+ * /lipton_rescue/ userspace. Releases cleanly on close() before msm_drm loads.
  * Zero KMI/ABI struct or symbol changes.
  */
 #include <linux/module.h>
@@ -19,6 +20,7 @@
 #include <linux/of.h>
 #include <linux/of_address.h>
 #include <linux/font.h>
+#include <asm/cacheflush.h>
 
 #define LFB_W        1220
 #define LFB_H        2712
@@ -43,7 +45,8 @@
 static DEFINE_MUTEX(lfb_lock);
 static phys_addr_t lfb_phys = 0xe3940000ULL;
 static size_t lfb_size = 0x2b00000UL;
-static void __iomem *lfb_base;
+static void *lfb_base;
+static bool lfb_is_wb;
 static int lfb_open_cnt;
 static const struct font_desc *lfb_font;
 
@@ -52,11 +55,35 @@ static u32 cur_fg = COL_FG;
 static u32 cur_bg = COL_BG;
 static int esc_state; /* 0=normal, 1=ESC, 2=CSI */
 static int esc_num;
+static int dirty_y0, dirty_y1;
+
+static inline void lfb_mark_dirty(int y0, int y1)
+{
+	if (y0 < 0) y0 = 0;
+	if (y1 > LFB_H) y1 = LFB_H;
+	if (y0 >= y1) return;
+	if (y0 < dirty_y0) dirty_y0 = y0;
+	if (y1 > dirty_y1) dirty_y1 = y1;
+}
+
+static void lfb_flush_dirty(void)
+{
+	if (!lfb_base || dirty_y0 >= dirty_y1)
+		return;
+	if (lfb_is_wb) {
+		unsigned long start = (unsigned long)lfb_base + (unsigned long)dirty_y0 * LFB_STRIDE;
+		unsigned long end   = (unsigned long)lfb_base + (unsigned long)dirty_y1 * LFB_STRIDE;
+		dcache_clean_poc(start, end);
+	}
+	dsb(sy);
+	dirty_y0 = LFB_H;
+	dirty_y1 = 0;
+}
 
 static inline void lfb_fill_rect(int x, int y, int w, int h, u32 color)
 {
 	int row, col;
-	u32 __iomem *p;
+	u32 *p;
 
 	if (!lfb_base)
 		return;
@@ -68,10 +95,11 @@ static inline void lfb_fill_rect(int x, int y, int w, int h, u32 color)
 		return;
 
 	for (row = y; row < y + h; row++) {
-		p = (u32 __iomem *)((u8 __iomem *)lfb_base + row * LFB_STRIDE + x * 4);
+		p = (u32 *)((u8 *)lfb_base + (size_t)row * LFB_STRIDE + (size_t)x * 4);
 		for (col = 0; col < w; col++)
-			writel_relaxed(color, p + col);
+			p[col] = color;
 	}
+	lfb_mark_dirty(y, y + h);
 }
 
 static void lfb_clear_full(u32 bg)
@@ -80,7 +108,6 @@ static void lfb_clear_full(u32 bg)
 	cur_col = 0;
 	cur_row = 0;
 	cur_bg = bg;
-	wmb();
 }
 
 static void lfb_clear_row(int row, u32 bg)
@@ -93,7 +120,7 @@ static void lfb_draw_glyph(int col, int row, unsigned char ch)
 {
 	const u8 *glyph;
 	int px, py, gy, gx, sy, sx;
-	u32 __iomem *dst;
+	u32 *dst;
 
 	if (!lfb_base || !lfb_font)
 		return;
@@ -107,15 +134,16 @@ static void lfb_draw_glyph(int col, int row, unsigned char ch)
 	for (gy = 0; gy < 16; gy++) {
 		u8 bits = glyph[gy];
 		for (sy = 0; sy < LFB_SCALE; sy++) {
-			dst = (u32 __iomem *)((u8 __iomem *)lfb_base +
-				(py + gy * LFB_SCALE + sy) * LFB_STRIDE + px * 4);
+			dst = (u32 *)((u8 *)lfb_base +
+				(size_t)(py + gy * LFB_SCALE + sy) * LFB_STRIDE + (size_t)px * 4);
 			for (gx = 0; gx < 8; gx++) {
 				u32 c = (bits & (0x80 >> gx)) ? cur_fg : cur_bg;
 				for (sx = 0; sx < LFB_SCALE; sx++)
-					writel_relaxed(c, dst + gx * LFB_SCALE + sx);
+					dst[gx * LFB_SCALE + sx] = c;
 			}
 		}
 	}
+	lfb_mark_dirty(py, py + LFB_GH);
 }
 
 static void lfb_newline(void)
@@ -167,7 +195,6 @@ static void lfb_putc(unsigned char ch)
 		return;
 	}
 
-	/* CSI parser */
 	if (ch >= '0' && ch <= '9') {
 		esc_num = esc_num * 10 + (ch - '0');
 		return;
@@ -228,14 +255,24 @@ static int lfb_open(struct inode *inode, struct file *filp)
 		lfb_font = find_font("VGA8x16");
 		if (!lfb_font)
 			lfb_font = get_default_font(LFB_W, LFB_H, 0xFFFFFFFFU, 0xFFFFFFFFU);
-		lfb_base = ioremap_wc(lfb_phys, lfb_size);
+
+		lfb_base = memremap(lfb_phys, lfb_size, MEMREMAP_WB);
+		if (lfb_base) {
+			lfb_is_wb = true;
+		} else {
+			lfb_base = memremap(lfb_phys, lfb_size, MEMREMAP_WC);
+			lfb_is_wb = false;
+		}
 		if (!lfb_base) {
+			pr_err("lipton_rescue_fb: memremap(%pa, 0x%zx) failed\n", &lfb_phys, lfb_size);
 			ret = -ENOMEM;
 			goto out;
 		}
 		esc_state = 0;
 		cur_fg = COL_FG;
 		cur_bg = COL_BG;
+		dirty_y0 = LFB_H;
+		dirty_y1 = 0;
 	}
 	lfb_open_cnt++;
 out:
@@ -248,8 +285,8 @@ static int lfb_release(struct inode *inode, struct file *filp)
 	mutex_lock(&lfb_lock);
 	if (lfb_open_cnt > 0 && --lfb_open_cnt == 0) {
 		if (lfb_base) {
-			wmb();
-			iounmap(lfb_base);
+			lfb_flush_dirty();
+			memunmap(lfb_base);
 			lfb_base = NULL;
 		}
 	}
@@ -269,6 +306,7 @@ static ssize_t lfb_write(struct file *filp, const char __user *ubuf,
 		size_t i;
 
 		if (copy_from_user(kbuf, ubuf + done, n)) {
+			lfb_flush_dirty();
 			mutex_unlock(&lfb_lock);
 			return -EFAULT;
 		}
@@ -276,21 +314,9 @@ static ssize_t lfb_write(struct file *filp, const char __user *ubuf,
 			lfb_putc((unsigned char)kbuf[i]);
 		done += n;
 	}
-	wmb();
+	lfb_flush_dirty();
 	mutex_unlock(&lfb_lock);
 	return (ssize_t)done;
-}
-
-static int lfb_mmap(struct file *filp, struct vm_area_struct *vma)
-{
-	unsigned long size = vma->vm_end - vma->vm_start;
-
-	if (size > lfb_size)
-		return -EINVAL;
-	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
-	return remap_pfn_range(vma, vma->vm_start,
-			       __phys_to_pfn(lfb_phys), size,
-			       vma->vm_page_prot);
 }
 
 static const struct file_operations lfb_fops = {
@@ -298,7 +324,6 @@ static const struct file_operations lfb_fops = {
 	.open    = lfb_open,
 	.release = lfb_release,
 	.write   = lfb_write,
-	.mmap    = lfb_mmap,
 	.llseek  = noop_llseek,
 };
 
@@ -315,7 +340,9 @@ static int __init lipton_rescue_fb_init(void)
 
 	rmem = of_find_node_by_path("/reserved-memory");
 	if (rmem) {
-		np = of_find_node_by_name(rmem, "cont_splash_region");
+		np = of_find_node_by_name(rmem, "splash_region");
+		if (!np)
+			np = of_find_node_by_name(rmem, "cont_splash_region");
 		if (np) {
 			if (of_address_to_resource(np, 0, &res) == 0 &&
 			    resource_size(&res) >= (LFB_W * LFB_H * 4)) {
