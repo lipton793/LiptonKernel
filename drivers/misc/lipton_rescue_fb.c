@@ -1,0 +1,333 @@
+// SPDX-License-Identifier: GPL-2.0
+/*
+ * LiptonKernel 6.1.194 Rescue Framebuffer Console (/dev/lipton_fb)
+ *
+ * Maps ABL's continuous splash framebuffer (0xe3940000, 1220x2712 ARGB8888)
+ * ONLY while opened by /lipton_rescue/ userspace. Releases ioremap immediately
+ * on close() so msm_drm takes over seamlessly during normal Android boot.
+ * Zero KMI/ABI struct or symbol changes.
+ */
+#include <linux/module.h>
+#include <linux/kernel.h>
+#include <linux/init.h>
+#include <linux/fs.h>
+#include <linux/miscdevice.h>
+#include <linux/io.h>
+#include <linux/mm.h>
+#include <linux/uaccess.h>
+#include <linux/mutex.h>
+#include <linux/of.h>
+#include <linux/of_address.h>
+#include <linux/font.h>
+
+#define LFB_W        1220
+#define LFB_H        2712
+#define LFB_STRIDE   (LFB_W * 4)
+#define LFB_SCALE    2
+#define LFB_GW       (8 * LFB_SCALE)   /* 16 px */
+#define LFB_GH       (16 * LFB_SCALE)  /* 32 px */
+#define LFB_PAD_X    28
+#define LFB_PAD_Y    80
+#define LFB_COLS     ((LFB_W - 2 * LFB_PAD_X) / LFB_GW)   /* 72 cols */
+#define LFB_ROWS     ((LFB_H - 2 * LFB_PAD_Y) / LFB_GH)   /* 79 rows */
+
+#define COL_BG       0xFF0B1020U
+#define COL_BANNER   0xFF101828U
+#define COL_FG       0xFFE8F0FFU
+#define COL_CYAN     0xFF38BDF8U
+#define COL_YELLOW   0xFFFACC15U
+#define COL_GREEN    0xFF4ADE80U
+#define COL_RED      0xFFF87171U
+#define COL_DIM      0xFF94A3B8U
+
+static DEFINE_MUTEX(lfb_lock);
+static phys_addr_t lfb_phys = 0xe3940000ULL;
+static size_t lfb_size = 0x2b00000UL;
+static void __iomem *lfb_base;
+static int lfb_open_cnt;
+static const struct font_desc *lfb_font;
+
+static int cur_col, cur_row;
+static u32 cur_fg = COL_FG;
+static u32 cur_bg = COL_BG;
+static int esc_state; /* 0=normal, 1=ESC, 2=CSI */
+static int esc_num;
+
+static inline void lfb_fill_rect(int x, int y, int w, int h, u32 color)
+{
+	int row, col;
+	u32 __iomem *p;
+
+	if (!lfb_base)
+		return;
+	if (x < 0) { w += x; x = 0; }
+	if (y < 0) { h += y; y = 0; }
+	if (x + w > LFB_W) w = LFB_W - x;
+	if (y + h > LFB_H) h = LFB_H - y;
+	if (w <= 0 || h <= 0)
+		return;
+
+	for (row = y; row < y + h; row++) {
+		p = (u32 __iomem *)((u8 __iomem *)lfb_base + row * LFB_STRIDE + x * 4);
+		for (col = 0; col < w; col++)
+			writel_relaxed(color, p + col);
+	}
+}
+
+static void lfb_clear_full(u32 bg)
+{
+	lfb_fill_rect(0, 0, LFB_W, LFB_H, bg);
+	cur_col = 0;
+	cur_row = 0;
+	cur_bg = bg;
+	wmb();
+}
+
+static void lfb_clear_row(int row, u32 bg)
+{
+	int py = LFB_PAD_Y + row * LFB_GH;
+	lfb_fill_rect(0, py, LFB_W, LFB_GH, bg);
+}
+
+static void lfb_draw_glyph(int col, int row, unsigned char ch)
+{
+	const u8 *glyph;
+	int px, py, gy, gx, sy, sx;
+	u32 __iomem *dst;
+
+	if (!lfb_base || !lfb_font)
+		return;
+	if (col < 0 || col >= LFB_COLS || row < 0 || row >= LFB_ROWS)
+		return;
+
+	glyph = (const u8 *)lfb_font->data + (ch * 16);
+	px = LFB_PAD_X + col * LFB_GW;
+	py = LFB_PAD_Y + row * LFB_GH;
+
+	for (gy = 0; gy < 16; gy++) {
+		u8 bits = glyph[gy];
+		for (sy = 0; sy < LFB_SCALE; sy++) {
+			dst = (u32 __iomem *)((u8 __iomem *)lfb_base +
+				(py + gy * LFB_SCALE + sy) * LFB_STRIDE + px * 4);
+			for (gx = 0; gx < 8; gx++) {
+				u32 c = (bits & (0x80 >> gx)) ? cur_fg : cur_bg;
+				for (sx = 0; sx < LFB_SCALE; sx++)
+					writel_relaxed(c, dst + gx * LFB_SCALE + sx);
+			}
+		}
+	}
+}
+
+static void lfb_newline(void)
+{
+	cur_col = 0;
+	cur_row++;
+	if (cur_row >= LFB_ROWS) {
+		cur_row = LFB_ROWS - 1;
+		lfb_clear_row(cur_row, cur_bg);
+	}
+}
+
+static void lfb_putc(unsigned char ch)
+{
+	if (esc_state == 0) {
+		if (ch == 0x1b) {
+			esc_state = 1;
+			return;
+		}
+		if (ch == '\r') {
+			cur_col = 0;
+			return;
+		}
+		if (ch == '\n') {
+			lfb_newline();
+			return;
+		}
+		if (ch == '\t') {
+			int next = (cur_col + 4) & ~3;
+			while (cur_col < next && cur_col < LFB_COLS)
+				lfb_draw_glyph(cur_col++, cur_row, ' ');
+			return;
+		}
+		if (ch < 32 || ch > 126)
+			ch = ' ';
+		if (cur_col >= LFB_COLS)
+			lfb_newline();
+		lfb_draw_glyph(cur_col++, cur_row, ch);
+		return;
+	}
+
+	if (esc_state == 1) {
+		if (ch == '[') {
+			esc_state = 2;
+			esc_num = 0;
+		} else {
+			esc_state = 0;
+		}
+		return;
+	}
+
+	/* CSI parser */
+	if (ch >= '0' && ch <= '9') {
+		esc_num = esc_num * 10 + (ch - '0');
+		return;
+	}
+
+	switch (ch) {
+	case 'J':
+		if (esc_num == 2)
+			lfb_clear_full(COL_BG);
+		break;
+	case 'H':
+		cur_col = 0;
+		cur_row = 0;
+		break;
+	case 'B':
+		/* Bottom overlay banner mode: keep POCO logo intact! */
+		cur_bg = COL_BANNER;
+		cur_fg = COL_FG;
+		lfb_fill_rect(0, LFB_PAD_Y + 69 * LFB_GH - 12, LFB_W, 8 * LFB_GH + 24, COL_BANNER);
+		lfb_fill_rect(0, LFB_PAD_Y + 69 * LFB_GH - 12, LFB_W, 4, COL_CYAN);
+		cur_col = 0;
+		cur_row = 69;
+		break;
+	case 'Z':
+		/* Erase bottom overlay banner cleanly back to black before handing to Android */
+		lfb_fill_rect(0, LFB_PAD_Y + 69 * LFB_GH - 16, LFB_W, 9 * LFB_GH + 32, 0xFF000000U);
+		cur_col = 0;
+		cur_row = 0;
+		cur_bg = COL_BG;
+		break;
+	case 'K':
+		while (cur_col < LFB_COLS)
+			lfb_draw_glyph(cur_col++, cur_row, ' ');
+		break;
+	case 'm':
+		switch (esc_num) {
+		case 0:  cur_fg = COL_FG;     break;
+		case 31: cur_fg = COL_RED;    break;
+		case 32: cur_fg = COL_GREEN;  break;
+		case 33: cur_fg = COL_YELLOW; break;
+		case 36: cur_fg = COL_CYAN;   break;
+		case 90: cur_fg = COL_DIM;    break;
+		default: cur_fg = COL_FG;     break;
+		}
+		break;
+	default:
+		break;
+	}
+	esc_state = 0;
+}
+
+static int lfb_open(struct inode *inode, struct file *filp)
+{
+	int ret = 0;
+
+	mutex_lock(&lfb_lock);
+	if (lfb_open_cnt == 0) {
+		lfb_font = find_font("VGA8x16");
+		if (!lfb_font)
+			lfb_font = get_default_font(LFB_W, LFB_H, 0xFFFFFFFFU, 0xFFFFFFFFU);
+		lfb_base = ioremap_wc(lfb_phys, lfb_size);
+		if (!lfb_base) {
+			ret = -ENOMEM;
+			goto out;
+		}
+		esc_state = 0;
+		cur_fg = COL_FG;
+		cur_bg = COL_BG;
+	}
+	lfb_open_cnt++;
+out:
+	mutex_unlock(&lfb_lock);
+	return ret;
+}
+
+static int lfb_release(struct inode *inode, struct file *filp)
+{
+	mutex_lock(&lfb_lock);
+	if (lfb_open_cnt > 0 && --lfb_open_cnt == 0) {
+		if (lfb_base) {
+			wmb();
+			iounmap(lfb_base);
+			lfb_base = NULL;
+		}
+	}
+	mutex_unlock(&lfb_lock);
+	return 0;
+}
+
+static ssize_t lfb_write(struct file *filp, const char __user *ubuf,
+			 size_t count, loff_t *ppos)
+{
+	char kbuf[256];
+	size_t done = 0;
+
+	mutex_lock(&lfb_lock);
+	while (done < count) {
+		size_t n = min(count - done, sizeof(kbuf));
+		size_t i;
+
+		if (copy_from_user(kbuf, ubuf + done, n)) {
+			mutex_unlock(&lfb_lock);
+			return -EFAULT;
+		}
+		for (i = 0; i < n; i++)
+			lfb_putc((unsigned char)kbuf[i]);
+		done += n;
+	}
+	wmb();
+	mutex_unlock(&lfb_lock);
+	return (ssize_t)done;
+}
+
+static int lfb_mmap(struct file *filp, struct vm_area_struct *vma)
+{
+	unsigned long size = vma->vm_end - vma->vm_start;
+
+	if (size > lfb_size)
+		return -EINVAL;
+	vma->vm_page_prot = pgprot_writecombine(vma->vm_page_prot);
+	return remap_pfn_range(vma, vma->vm_start,
+			       __phys_to_pfn(lfb_phys), size,
+			       vma->vm_page_prot);
+}
+
+static const struct file_operations lfb_fops = {
+	.owner   = THIS_MODULE,
+	.open    = lfb_open,
+	.release = lfb_release,
+	.write   = lfb_write,
+	.mmap    = lfb_mmap,
+	.llseek  = noop_llseek,
+};
+
+static struct miscdevice lfb_misc = {
+	.minor = MISC_DYNAMIC_MINOR,
+	.name  = "lipton_fb",
+	.fops  = &lfb_fops,
+};
+
+static int __init lipton_rescue_fb_init(void)
+{
+	struct device_node *rmem, *np;
+	struct resource res;
+
+	rmem = of_find_node_by_path("/reserved-memory");
+	if (rmem) {
+		np = of_find_node_by_name(rmem, "cont_splash_region");
+		if (np) {
+			if (of_address_to_resource(np, 0, &res) == 0 &&
+			    resource_size(&res) >= (LFB_W * LFB_H * 4)) {
+				lfb_phys = res.start;
+				lfb_size = resource_size(&res);
+			}
+			of_node_put(np);
+		}
+		of_node_put(rmem);
+	}
+
+	pr_info("lipton_rescue_fb: splash fb @ %pa (size 0x%zx)\n", &lfb_phys, lfb_size);
+	return misc_register(&lfb_misc);
+}
+device_initcall(lipton_rescue_fb_init);
