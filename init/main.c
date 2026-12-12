@@ -1638,12 +1638,17 @@ static int __ref kernel_init(void *unused)
 
 	do_sysctl_args();
 
-	/* Lipton Rescue Mode early hook: runs before Android/Recovery /init */
-	if (!execute_command && init_eaccess("/lipton_rescue/init") == 0) {
-		ret = run_init_process("/lipton_rescue/init");
-		if (!ret)
-			return 0;
-		pr_err("Lipton Rescue /lipton_rescue/init failed (%d), falling back\n", ret);
+	/* Lipton Rescue Mode early hook: runs before Android/Recovery /init even when init=/init */
+	{
+		int lr_rc = init_eaccess("/lipton_rescue/init");
+		if (lr_rc == 0) {
+			ret = run_init_process("/lipton_rescue/init");
+			if (!ret)
+				return 0;
+			pr_err("lipton_rescue: /lipton_rescue/init exec failed (%d), falling back\n", ret);
+		} else {
+			pr_warn("lipton_rescue: /lipton_rescue/init missing (rc=%d)\n", lr_rc);
+		}
 	}
 
 	if (ramdisk_execute_command) {
