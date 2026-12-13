@@ -15,7 +15,7 @@
 #include <crypto/internal/scompress.h>
 
 
-static uint __read_mostly compression_level = 3;
+static uint __read_mostly compression_level = 1;
 module_param(compression_level, uint, 0644);
 
 struct zstd_ctx {
@@ -28,7 +28,7 @@ struct zstd_ctx {
 static zstd_parameters zstd_params(void)
 {
 	if (compression_level == 0)
-		compression_level = 3;
+		compression_level = 1;
 	if (compression_level > zstd_max_clevel())
 		compression_level = zstd_max_clevel();
 	return zstd_get_params(compression_level, PAGE_SIZE);
