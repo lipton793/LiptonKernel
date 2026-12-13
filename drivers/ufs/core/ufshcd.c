@@ -96,7 +96,7 @@ enum {
 #define RPM_AUTOSUSPEND_DELAY_MS 2000
 
 /* Default delay of RPM device flush delayed work */
-#define RPM_DEV_FLUSH_RECHECK_WORK_DELAY_MS 5000
+#define RPM_DEV_FLUSH_RECHECK_WORK_DELAY_MS 1000
 
 /* Default value of wait time before gating device ref clock */
 #define UFSHCD_REF_CLK_GATING_WAIT_US 0xFF /* microsecs */

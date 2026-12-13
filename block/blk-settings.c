@@ -461,8 +461,20 @@ void disk_update_readahead(struct gendisk *disk)
 	 * For read-ahead of large files to be effective, we need to read ahead
 	 * at least twice the optimal I/O size.
 	 */
-	disk->bdi->ra_pages =
-		max(queue_io_opt(q) * 2 / PAGE_SIZE, VM_READAHEAD_PAGES);
+	{
+		unsigned long ra_pages =
+			max(queue_io_opt(q) * 2 / PAGE_SIZE, VM_READAHEAD_PAGES);
+
+		/*
+		 * Flash storage (e.g. UFS with 512 KiB io_opt) has near-zero seek
+		 * penalty; cap kernel default readahead at 256 KiB to cut wasted
+		 * read bandwidth and page-cache churn on random mobile I/O.
+		 */
+		if (blk_queue_nonrot(q))
+			ra_pages = min_t(unsigned long, ra_pages,
+					 (256UL * 1024) >> PAGE_SHIFT);
+		disk->bdi->ra_pages = ra_pages;
+	}
 	disk->bdi->io_pages = queue_max_sectors(q) >> (PAGE_SHIFT - 9);
 }
 EXPORT_SYMBOL_GPL(disk_update_readahead);
