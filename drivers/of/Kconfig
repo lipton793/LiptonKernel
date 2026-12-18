@@ -94,4 +94,15 @@ config OF_DMA_DEFAULT_COHERENT
 	# arches should select this if DMA is coherent by default for OF devices
 	bool
 
+
+config LIPTON_DISP_OC
+	bool "LiptonKernel universal cross-ROM live-DT display OC engine (Peridot)"
+	depends on OF
+	default y
+	help
+	  Provides an opt-in (lipton.disp_oc=130..144, disabled by default)
+	  live Device Tree patching engine that enables up to 144 Hz display
+	  refresh rates across AOSP and HyperOS ROMs without modifying vendor
+	  msm_drm.ko, vendor_dlkm, or dtbo.
+
 endif # OF

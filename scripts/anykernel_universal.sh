@@ -1,11 +1,16 @@
 #!/bin/sh
-# LiptonKernel 6.1.194 Universal AnyKernel3 Installer (POCO F6 / peridot, SM8635)
+# LiptonKernel 6.1.195 Universal AnyKernel3 Installer (POCO F6 / peridot, SM8635)
 # Flashes Image ONLY to boot$slot after verifying the full kernel <-> ROM module
 # ABI contract (vermagic tail, closed import/export graph, per-symbol CRCs).
-# Never modifies vendor_boot, vendor_dlkm, system_dlkm, or init_boot.
+# Never modifies vendor_boot, vendor_dlkm, system_dlkm, init_boot, or dtbo.
+#
+# Universal Display OC (up to 144 Hz, in-vmlinux live-DT, OFF by default):
+#   Opt-in by renaming zip to contain "144Hz" OR creating /data/adb/lipton_disp_oc_144
+#   (or /sdcard/lipton_disp_oc_144) before flashing.
+#   Opt-out / reset to stock 120 Hz: flash default zip or create /data/adb/lipton_disp_oc_off.
 
 properties() { '
-kernel.string=LiptonKernel-6.1.194-Universal-KSUN3.4.2 (peridot)
+kernel.string=LiptonKernel-6.1.195-Universal-KSUN3.4.2 (peridot)
 do.devicecheck=1
 do.modules=0
 do.systemless=0
@@ -82,7 +87,7 @@ if [ ! -x "$KABI_BIN" ] || [ ! -r "$KABI_SYMVERS" ]; then
 fi
 
 ui_print " "
-ui_print "=== LiptonKernel 6.1.194 Universal ABI Contract Gate ==="
+ui_print "=== LiptonKernel 6.1.195 Universal ABI Contract Gate ==="
 ui_print "Target slot: ${slot:-none} (Image-only -> boot${slot}; vendor partitions untouched)"
 
 rm -rf "$KABI_TMP"
@@ -195,7 +200,6 @@ KABI_OUT="$KABI_TMP/kabi_report.txt"
 "$KABI_BIN" -k "$KABI_SYMVERS" -v "$KABI_VERMAGIC" $KABI_ARGS > "$KABI_OUT" 2>&1
 KABI_RC=$?
 
-# Show up to 24 lines of report in recovery/installer log
 head -n 24 "$KABI_OUT" | while IFS= read -r line; do
   ui_print "  $line"
 done
@@ -209,7 +213,25 @@ fi
 
 kabi_cleanup
 ui_print "=== ABI Contract VERIFIED (0 CRC mismatches, 0 unresolved) ==="
-ui_print "Installing LiptonKernel-6.1.194-Universal-KSUN3.4.2 Image to boot${slot}..."
+ui_print "Installing LiptonKernel-6.1.195-Universal-KSUN3.4.2 Image to boot${slot}..."
 
 split_boot
+
+# Optional cross-ROM universal 144 Hz live-DT display OC opt-in (OFF by default)
+DISP_OC_FPS=0
+if [ -f /data/adb/lipton_disp_oc_off ] || [ -f /sdcard/lipton_disp_oc_off ]; then
+  DISP_OC_FPS=0
+elif [ -f /data/adb/lipton_disp_oc_144 ] || [ -f /sdcard/lipton_disp_oc_144 ] || \
+     echo "${ZIPFILE:-}" | grep -iq '144hz'; then
+  DISP_OC_FPS=144
+fi
+
+if [ "$DISP_OC_FPS" -gt 0 ]; then
+  ui_print "- Universal Display OC opt-in active: lipton.disp_oc=${DISP_OC_FPS} (in-vmlinux live-DT)"
+  patch_cmdline "lipton.disp_oc=" "lipton.disp_oc=${DISP_OC_FPS}"
+else
+  patch_cmdline "lipton.disp_oc=" ""
+  ui_print "- Display mode: stock 60/90/120 Hz (opt-in 144 Hz via '144Hz' zip name or /data/adb/lipton_disp_oc_144)"
+fi
+
 flash_boot
