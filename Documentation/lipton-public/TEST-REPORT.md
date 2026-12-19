@@ -19,12 +19,13 @@
 | Хост-компиляция помощника (`gcc -Wall -Wextra -Wno-format-truncation`) и `imagedrive status` | Успешно; на сервере без configfs: `available=0`, `state=unavailable`, `hardware_error=-19`. |
 | Сборка APK (`gradle --offline --no-daemon assembleDebug assembleRelease`) | Успешно; release APK 15 МБ, подписан debug-ключом, `versionCode=6`, `versionName=1.0.0-public`, `extractNativeLibs=true`, `debuggable` отсутствует. |
 | Содержимое APK | `lib/arm64-v8a/liblipton_helper.so` присутствует, SHA-256 совпадает с собранным помощником (`1021e0ac…a61`). |
+| Подпись APK (`apksigner verify --print-certs`) | `Verifies`, APK Signature Scheme v2, сертификат `CN=Android Debug` (debug-ключ среды сборки). |
 | Проверка результата упаковки ядра | `Image` внутри ZIP SHA-256 `9bfeaccb…a0e7` совпадает с `out/arch/arm64/boot/Image`. |
 
 ### Контрольные суммы артефактов
 
 - `dist/LiptonKernel-6.1.195-Public.zip` — `8ff940ec8667a7f1b396184d5885186696802951dfe9cbd2ed65ff69f2adaff5`
-- `dist/LiptonManager-1.0.0-public.apk` — `b042307df5fa3526747271dc55cd2d823ac60cd06e018857d8fa6d1b8631128a`
+- `dist/LiptonManager-1.0.0-public.apk` — `b3ff15f3c7abf315cc93d547403f386118bcbef604d0ac689260d6c9280e8ef3`
 - `out/arch/arm64/boot/Image` — `9bfeaccb64e05a78616002eb0333cb0bcb5672210a55b7e567b5e44525f3a0e7`
 - `native/liblipton_helper.so` — `1021e0ac1ea2a6c4e271a04ca102fd2dc9d254b2731b27e298930a77fdf99a61`
 - `out/vmlinux.symvers` — `ce3c64e372d1c5c2035cbfd8df89175a11dc3c5fec586265299977c007bff15b`
