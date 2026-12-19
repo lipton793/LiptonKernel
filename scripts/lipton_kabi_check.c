@@ -161,13 +161,18 @@ struct sh { u32 name, type; u64 flags, addr, off, size; u32 link, info; u64 alig
 static void parse_ko(const char *group, const char *dirpath, int dfd, const char *fname)
 {
 	u8 *d; s64 n = read_file(dfd, fname, &d);
-	if (n < 64 || d[0] != 0x7f || d[1] != 'E' || d[2] != 'L' || d[3] != 'F' || d[4] != 2 || d[5] != 1) return;
+	if (n < 64 || d[0] != 0x7f || d[1] != 'E' || d[2] != 'L' || d[3] != 'F' || d[4] != 2 || d[5] != 1 ||
+	    *(u16 *)(d + 18) != 183) die("invalid or unreadable AArch64 module");
 	if (have_mod(fname)) return;               /* earlier group wins (load order) */
 	if (nmods >= MAXMODS) die("too many modules");
 	u64 shoff = *(u64 *)(d + 40); u16 shentsize = *(u16 *)(d + 58), shnum = *(u16 *)(d + 60), shstrndx = *(u16 *)(d + 62);
-	if (shoff + (u64)shnum * shentsize > (u64)n || shstrndx >= shnum) return;
+	if (shentsize != sizeof(struct sh) || shoff > (u64)n ||
+	    (u64)shnum * shentsize > (u64)n - shoff || shstrndx >= shnum)
+		die("invalid ELF section table");
 	struct sh *s = alloc(sizeof(struct sh) * shnum);
 	for (u32 i = 0; i < shnum; i++) memcpy(&s[i], d + shoff + (u64)i * shentsize, sizeof(struct sh));
+	if (s[shstrndx].off >= (u64)n || s[shstrndx].size > (u64)n - s[shstrndx].off)
+		die("invalid ELF section names");
 	const char *shstr = (const char *)d + s[shstrndx].off;
 	struct mod *m = &mods[nmods];
 	memset(m, 0, sizeof(*m));
@@ -177,9 +182,12 @@ static void parse_ko(const char *group, const char *dirpath, int dfd, const char
 	char *pp = alloc(dl + fl + 2); memcpy(pp, dirpath, dl); pp[dl] = '/'; memcpy(pp + dl + 1, fname, fl + 1); m->path = pp;
 	m->vermagic = "";
 	for (u32 i = 0; i < shnum; i++) {
+		if (s[i].name >= s[shstrndx].size) die("bad section name");
 		const char *sn = shstr + s[i].name;
-		if (s[i].off + s[i].size > (u64)n) continue;
+		if (s[i].type == 8) continue; /* SHT_NOBITS */
+		if (s[i].off > (u64)n || s[i].size > (u64)n - s[i].off) die("bad section bounds");
 		if (seq(sn, "__versions")) {
+			if (s[i].size % 64) die("bad symbol version table");
 			u32 cnt = (u32)(s[i].size / 64);
 			m->imps = alloc(sizeof(struct imp) * (cnt ? cnt : 1));
 			for (u32 k = 0; k < cnt; k++) {
@@ -201,7 +209,8 @@ static void parse_ko(const char *group, const char *dirpath, int dfd, const char
 	}
 	for (u32 i = 0; i < shnum; i++) {
 		if (s[i].type != 2 /* SHT_SYMTAB */) continue;
-		if (s[i].link >= shnum) continue;
+		if (s[i].link >= shnum || s[s[i].link].type != 3 || s[i].size % 24)
+			die("invalid symbol table");
 		const char *strtab = (const char *)d + s[s[i].link].off;
 		u32 cnt = (u32)(s[i].size / 24);
 		m->undef = alloc(sizeof(char *) * (cnt ? cnt : 1));
@@ -209,34 +218,38 @@ static void parse_ko(const char *group, const char *dirpath, int dfd, const char
 			u8 *e = d + s[i].off + (u64)k * 24;
 			u32 stn = *(u32 *)e; u8 info = e[4]; u16 shndx = *(u16 *)(e + 6); u64 val = *(u64 *)(e + 8);
 			if (!stn) continue;
+			if (stn >= s[s[i].link].size) die("invalid symbol name");
 			const char *nm = strtab + stn;
 			if (shndx == 0 && ((info >> 4) == 1 || (info >> 4) == 2)) {
 				m->undef[m->nundef++] = sdup(nm, slen(nm));
 			} else if (sstarts(nm, "__crc_")) {
 				u32 crc;
 				if (shndx == 0xFFF1) crc = (u32)val;
-				else if (shndx < shnum && s[shndx].off + val + 4 <= (u64)n) crc = *(u32 *)(d + s[shndx].off + val);
+				else if (shndx < shnum && s[shndx].type != 8 &&
+					 val < s[shndx].size && s[shndx].size - val >= 4)
+					crc = *(u32 *)(d + s[shndx].off + val);
 				else continue;
 				const char *sym = sdup(nm + 6, slen(nm + 6));
 				struct sym *h = hfind(sym, 1);
-				if (h->prov == 0 && h->crc == 0 && !h->prov) { /* new entry */ }
 				if (h->name == sym) { h->crc = crc; h->prov = nmods; }  /* kernel exports were inserted first and win */
 			}
 		}
 	}
+	if (!m->nimps) die("module lacks __versions");
 	nmods++;
 }
 
 struct dirent64 { u64 ino; s64 off; u16 reclen; u8 type; char name[]; };
 static void walk(const char *group, const char *path, int depth)
 {
-	if (depth > 8) return;
+	if (depth > 8) die("module directory depth exceeded");
 	int fd = (int)p_openat(AT_FDCWD, path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-	if (fd < 0) return;
+	if (fd < 0) die("module directory unavailable");
 	char *buf = alloc(16384);  /* small leak per directory, fine */
 	for (;;) {
 		s64 r = p_getdents(fd, buf, 16384);
-		if (r <= 0) break;
+		if (r < 0) die("cannot read module directory");
+		if (!r) break;
 		for (s64 off = 0; off < r;) {
 			struct dirent64 *e = (struct dirent64 *)(buf + off);
 			off += e->reclen;
@@ -302,7 +315,6 @@ int main(int argc, char **argv)
 		struct mod *m = &mods[i];
 		u32 mm = 0, uu = 0; int bm = !seq(vtail(m->vermagic), ktail);
 		for (u32 k = 0; k < m->nimps; k++) {
-			if (seq(m->imps[k].name, "module_layout")) continue;
 			struct sym *h = hfind(m->imps[k].name, 0);
 			if (!h) {
 				if (!quiet && uu < (u32)maxshow) { ostr("  UNRESOLVED "); ostr(m->file); ostr(" "); ostr(m->imps[k].name); ostr("\n"); }

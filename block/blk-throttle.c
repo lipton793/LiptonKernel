@@ -14,6 +14,9 @@
 #include "blk-cgroup-rwstat.h"
 #include "blk-stat.h"
 #include "blk-throttle.h"
+#ifdef CONFIG_LIPTON_PUBLIC
+#include <linux/lipton_kernel.h>
+#endif
 
 /* Max dispatch from a group in 1 round */
 #define THROTL_GRP_QUANTUM 8
@@ -1580,17 +1583,15 @@ static int tg_print_limit(struct seq_file *sf, void *v)
 	return 0;
 }
 
-static ssize_t tg_set_limit(struct kernfs_open_file *of,
-			  char *buf, size_t nbytes, loff_t off)
+static ssize_t __tg_set_limit(struct blkcg *blkcg,
+			      char *buf, size_t nbytes, int index)
 {
-	struct blkcg *blkcg = css_to_blkcg(of_css(of));
 	struct blkg_conf_ctx ctx;
 	struct throtl_grp *tg;
 	u64 v[4];
 	unsigned long idle_time;
 	unsigned long latency_time;
 	int ret;
-	int index = of_cft(of)->private;
 
 	ret = blkg_conf_prep(blkcg, &blkcg_policy_throtl, buf, &ctx);
 	if (ret)
@@ -1637,9 +1638,9 @@ static ssize_t tg_set_limit(struct kernfs_open_file *of,
 			v[2] = min_t(u64, val, UINT_MAX);
 		else if (!strcmp(tok, "wiops") && val > 1)
 			v[3] = min_t(u64, val, UINT_MAX);
-		else if (off == LIMIT_LOW && !strcmp(tok, "idle"))
+		else if (index == LIMIT_LOW && !strcmp(tok, "idle"))
 			idle_time = val;
-		else if (off == LIMIT_LOW && !strcmp(tok, "latency"))
+		else if (index == LIMIT_LOW && !strcmp(tok, "latency"))
 			latency_time = val;
 		else
 			goto out_finish;
@@ -1696,6 +1697,130 @@ out_finish:
 	blkg_conf_finish(&ctx);
 	return ret ?: nbytes;
 }
+
+static ssize_t tg_set_limit(struct kernfs_open_file *of,
+			    char *buf, size_t nbytes, loff_t off)
+{
+	return __tg_set_limit(css_to_blkcg(of_css(of)), buf, nbytes,
+			      of_cft(of)->private);
+}
+
+#ifdef CONFIG_LIPTON_PUBLIC
+/*
+ * Built-in helpers for Storage Shield.  A limit is expressed in the same
+ * units and goes through the same blk-throttle update path as the v2 io.max
+ * file.  Zero in lipton_io_limit means "unlimited" (max).  Passing a zeroed
+ * limit therefore restores an unconfigured group exactly.
+ */
+static struct blkcg *lipton_blkcg_get(struct cgroup *cgrp)
+{
+	struct cgroup_subsys_state *css;
+	struct blkcg *blkcg;
+
+	if (!cgrp || !cgroup_subsys_on_dfl(io_cgrp_subsys))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	rcu_read_lock();
+	css = rcu_dereference(cgrp->subsys[io_cgrp_id]);
+	if (!css || !css_tryget_online(css)) {
+		rcu_read_unlock();
+		return ERR_PTR(-ENOENT);
+	}
+	rcu_read_unlock();
+	blkcg = css_to_blkcg(css);
+	if (blkcg == &blkcg_root) {
+		css_put(css);
+		return ERR_PTR(-EINVAL);
+	}
+	return blkcg;
+}
+
+int lipton_cgroup_io_limit_get(struct cgroup *cgrp, u32 major, u32 minor,
+			       struct lipton_io_limit *limit)
+{
+	struct blkcg *blkcg;
+	struct blkg_conf_ctx ctx;
+	struct throtl_grp *tg;
+	char buf[32];
+	int ret;
+
+	if (!limit)
+		return -EINVAL;
+	blkcg = lipton_blkcg_get(cgrp);
+	if (IS_ERR(blkcg))
+		return PTR_ERR(blkcg);
+
+	snprintf(buf, sizeof(buf), "%u:%u ", major, minor);
+	ret = blkg_conf_prep(blkcg, &blkcg_policy_throtl, buf, &ctx);
+	if (ret) {
+		css_put(&blkcg->css);
+		return ret;
+	}
+	tg = blkg_to_tg(ctx.blkg);
+	limit->rbps = tg->bps_conf[READ][LIMIT_MAX] == U64_MAX ? 0 :
+		      tg->bps_conf[READ][LIMIT_MAX];
+	limit->wbps = tg->bps_conf[WRITE][LIMIT_MAX] == U64_MAX ? 0 :
+		      tg->bps_conf[WRITE][LIMIT_MAX];
+	limit->riops = tg->iops_conf[READ][LIMIT_MAX] == UINT_MAX ? 0 :
+		       tg->iops_conf[READ][LIMIT_MAX];
+	limit->wiops = tg->iops_conf[WRITE][LIMIT_MAX] == UINT_MAX ? 0 :
+		       tg->iops_conf[WRITE][LIMIT_MAX];
+	blkg_conf_finish(&ctx);
+	css_put(&blkcg->css);
+	return 0;
+}
+
+int lipton_cgroup_io_limit_set(struct cgroup *cgrp, u32 major, u32 minor,
+			       const struct lipton_io_limit *limit,
+			       struct lipton_io_limit *readback)
+{
+	struct lipton_io_limit rb = { };
+	struct blkcg *blkcg;
+	char buf[160];
+	int ret;
+
+	if (!limit || limit->rbps == U64_MAX || limit->wbps == U64_MAX ||
+	    limit->riops == UINT_MAX || limit->wiops == UINT_MAX)
+		return -ERANGE;
+	blkcg = lipton_blkcg_get(cgrp);
+	if (IS_ERR(blkcg))
+		return PTR_ERR(blkcg);
+
+	snprintf(buf, sizeof(buf), "%u:%u rbps=%llu wbps=%llu riops=%u wiops=%u",
+		 major, minor,
+		 (unsigned long long)(limit->rbps ? : U64_MAX),
+		 (unsigned long long)(limit->wbps ? : U64_MAX),
+		 limit->riops ? : UINT_MAX,
+		 limit->wiops ? : UINT_MAX);
+	ret = __tg_set_limit(blkcg, buf, strlen(buf), LIMIT_MAX);
+	if (ret < 0)
+		goto out_put;
+	ret = lipton_cgroup_io_limit_get(cgrp, major, minor, &rb);
+	if (ret)
+		goto out_put;
+	if (limit->rbps && rb.rbps != limit->rbps)
+		ret = -EIO;
+	else if (limit->wbps && rb.wbps != limit->wbps)
+		ret = -EIO;
+	else if (limit->riops && rb.riops != limit->riops)
+		ret = -EIO;
+	else if (limit->wiops && rb.wiops != limit->wiops)
+		ret = -EIO;
+	else if (!limit->rbps && rb.rbps)
+		ret = -EIO;
+	else if (!limit->wbps && rb.wbps)
+		ret = -EIO;
+	else if (!limit->riops && rb.riops)
+		ret = -EIO;
+	else if (!limit->wiops && rb.wiops)
+		ret = -EIO;
+	if (!ret && readback)
+		*readback = rb;
+out_put:
+	css_put(&blkcg->css);
+	return ret;
+}
+#endif /* CONFIG_LIPTON_PUBLIC */
 
 static struct cftype throtl_files[] = {
 #ifdef CONFIG_BLK_DEV_THROTTLING_LOW

@@ -1,16 +1,13 @@
 #!/bin/sh
-# LiptonKernel 6.1.195 Universal AnyKernel3 Installer (POCO F6 / peridot, SM8635)
+# LiptonKernel-6.1.195-Keemun AnyKernel3 Installer (POCO F6 / peridot, SM8635)
 # Flashes Image ONLY to boot$slot after verifying the full kernel <-> ROM module
 # ABI contract (vermagic tail, closed import/export graph, per-symbol CRCs).
 # Never modifies vendor_boot, vendor_dlkm, system_dlkm, init_boot, or dtbo.
 #
-# Universal Display OC (up to 144 Hz, in-vmlinux live-DT, OFF by default):
-#   Opt-in by renaming zip to contain "144Hz" OR creating /data/adb/lipton_disp_oc_144
-#   (or /sdcard/lipton_disp_oc_144) before flashing.
-#   Opt-out / reset to stock 120 Hz: flash default zip or create /data/adb/lipton_disp_oc_off.
+# Stock-display branch: no live-DT display overclock driver.
 
 properties() { '
-kernel.string=LiptonKernel-6.1.195-Universal-KSUN3.4.2 (peridot)
+kernel.string=LiptonKernel-6.1.195-Keemun (peridot; KSUN3.4.2)
 do.devicecheck=1
 do.modules=0
 do.systemless=0
@@ -87,7 +84,7 @@ if [ ! -x "$KABI_BIN" ] || [ ! -r "$KABI_SYMVERS" ]; then
 fi
 
 ui_print " "
-ui_print "=== LiptonKernel 6.1.195 Universal ABI Contract Gate ==="
+ui_print "=== LiptonKernel-6.1.195-Keemun ==="
 ui_print "Target slot: ${slot:-none} (Image-only -> boot${slot}; vendor partitions untouched)"
 
 rm -rf "$KABI_TMP"
@@ -213,25 +210,12 @@ fi
 
 kabi_cleanup
 ui_print "=== ABI Contract VERIFIED (0 CRC mismatches, 0 unresolved) ==="
-ui_print "Installing LiptonKernel-6.1.195-Universal-KSUN3.4.2 Image to boot${slot}..."
+ui_print "Installing LiptonKernel-6.1.195-Keemun Image to boot${slot}..."
 
 split_boot
 
-# Optional cross-ROM universal 144 Hz live-DT display OC opt-in (OFF by default)
-DISP_OC_FPS=0
-if [ -f /data/adb/lipton_disp_oc_off ] || [ -f /sdcard/lipton_disp_oc_off ]; then
-  DISP_OC_FPS=0
-elif [ -f /data/adb/lipton_disp_oc_144 ] || [ -f /sdcard/lipton_disp_oc_144 ] || \
-     echo "${ZIPFILE:-}" | grep -iq '144hz'; then
-  DISP_OC_FPS=144
-fi
-
-if [ "$DISP_OC_FPS" -gt 0 ]; then
-  ui_print "- Universal Display OC opt-in active: lipton.disp_oc=${DISP_OC_FPS} (in-vmlinux live-DT)"
-  patch_cmdline "lipton.disp_oc=" "lipton.disp_oc=${DISP_OC_FPS}"
-else
-  patch_cmdline "lipton.disp_oc=" ""
-  ui_print "- Display mode: stock 60/90/120 Hz (opt-in 144 Hz via '144Hz' zip name or /data/adb/lipton_disp_oc_144)"
-fi
+# Remove any display-OC argument inherited from the previously flashed kernel.
+patch_cmdline "lipton.disp_oc=" ""
+ui_print "- Display timings: ROM stock (display overclock unavailable)"
 
 flash_boot

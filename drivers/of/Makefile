@@ -20,4 +20,3 @@ endif
 endif
 
 obj-$(CONFIG_OF_UNITTEST) += unittest-data/
-obj-$(CONFIG_LIPTON_DISP_OC) += lipton_disp_oc.o

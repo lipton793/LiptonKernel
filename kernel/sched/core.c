@@ -38,6 +38,9 @@
 #include <linux/sched/rt.h>
 
 #include <linux/blkdev.h>
+#ifdef CONFIG_LIPTON_PUBLIC
+#include <linux/lipton_kernel.h>
+#endif
 #include <linux/context_tracking.h>
 #include <linux/cpuset.h>
 #include <linux/delayacct.h>
@@ -11080,6 +11083,90 @@ static int cpu_uclamp_max_show(struct seq_file *sf, void *v)
 	cpu_uclamp_print(sf, UCLAMP_MAX);
 	return 0;
 }
+
+#ifdef CONFIG_LIPTON_PUBLIC
+/*
+ * Built-in helpers for FrameGuard.  They use the same task_group clamps and
+ * propagation path as the cpu.uclamp.min/max cgroup files, so vendor/PowerHAL
+ * writes and our readback always refer to the very same policy state.
+ */
+static struct cgroup_subsys_state *
+lipton_uclamp_css_get(struct cgroup *cgrp)
+{
+	struct cgroup_subsys_state *css;
+
+	if (!cgrp || !cgroup_subsys_on_dfl(cpu_cgrp_subsys))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	rcu_read_lock();
+	css = rcu_dereference(cgrp->subsys[cpu_cgrp_id]);
+	if (!css || !css_tryget_online(css))
+		css = ERR_PTR(-ENOENT);
+	rcu_read_unlock();
+	return css;
+}
+
+int lipton_cgroup_uclamp_get(struct cgroup *cgrp, bool is_min,
+			     u32 *util, u32 *pct, u32 *effective)
+{
+#if defined(CONFIG_UCLAMP_TASK) && defined(CONFIG_UCLAMP_TASK_GROUP)
+	struct cgroup_subsys_state *css;
+	struct task_group *tg;
+	enum uclamp_id id = is_min ? UCLAMP_MIN : UCLAMP_MAX;
+
+	if (!util || !pct || !effective)
+		return -EINVAL;
+	css = lipton_uclamp_css_get(cgrp);
+	if (IS_ERR(css))
+		return PTR_ERR(css);
+
+	mutex_lock(&uclamp_mutex);
+	rcu_read_lock();
+	tg = css_tg(css);
+	*util = tg->uclamp_req[id].value;
+	*pct = READ_ONCE(tg->uclamp_pct[id]);
+	*effective = tg->uclamp[id].value;
+	rcu_read_unlock();
+	mutex_unlock(&uclamp_mutex);
+	css_put(css);
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+
+int lipton_cgroup_uclamp_set(struct cgroup *cgrp, bool is_min,
+			     u32 util, u32 pct)
+{
+#if defined(CONFIG_UCLAMP_TASK) && defined(CONFIG_UCLAMP_TASK_GROUP)
+	struct cgroup_subsys_state *css;
+	struct task_group *tg;
+	enum uclamp_id id = is_min ? UCLAMP_MIN : UCLAMP_MAX;
+
+	if (util > SCHED_CAPACITY_SCALE ||
+	    pct > UCLAMP_PERCENT_SCALE)
+		return -ERANGE;
+	css = lipton_uclamp_css_get(cgrp);
+	if (IS_ERR(css))
+		return PTR_ERR(css);
+
+	static_branch_enable(&sched_uclamp_used);
+	mutex_lock(&uclamp_mutex);
+	rcu_read_lock();
+	tg = css_tg(css);
+	if (tg->uclamp_req[id].value != util)
+		uclamp_se_set(&tg->uclamp_req[id], util, false);
+	WRITE_ONCE(tg->uclamp_pct[id], pct);
+	cpu_util_update_eff(css);
+	rcu_read_unlock();
+	mutex_unlock(&uclamp_mutex);
+	css_put(css);
+	return 0;
+#else
+	return -EOPNOTSUPP;
+#endif
+}
+#endif /* CONFIG_LIPTON_PUBLIC */
 
 static int cpu_uclamp_ls_write_u64(struct cgroup_subsys_state *css,
 				   struct cftype *cftype, u64 ls)
