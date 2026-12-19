@@ -1,4 +1,4 @@
-CONFIG_LOCALVERSION="-android14-11-LiptonKernel"
+CONFIG_LOCALVERSION="-android14-11-LiptonKernel-Keemun"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_UNAME_OVERRIDE=y
 CONFIG_UNAME_OVERRIDE_TARGET="com.google.android.gms"
@@ -815,3 +815,6 @@ CONFIG_KUNIT=y
 CONFIG_KUNIT_DEBUGFS=y
 # CONFIG_KUNIT_DEFAULT_ENABLED is not set
 # CONFIG_RUNTIME_TESTING_MENU is not set
+
+# Stock-display variant: never enable live-DT display overclock.
+# CONFIG_LIPTON_DISP_OC is not set
