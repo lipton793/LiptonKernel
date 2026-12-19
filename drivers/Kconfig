@@ -244,4 +244,6 @@ source "drivers/hte/Kconfig"
 source "drivers/kprofiles/Kconfig"
 
 source "drivers/kernelsu/Kconfig"
+
+source "drivers/lipton/Kconfig"
 endmenu

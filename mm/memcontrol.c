@@ -27,6 +27,9 @@
 
 #include <linux/page_counter.h>
 #include <linux/memcontrol.h>
+#ifdef CONFIG_LIPTON_PUBLIC
+#include <linux/lipton_kernel.h>
+#endif
 #include <linux/cgroup.h>
 #include <linux/pagewalk.h>
 #include <linux/sched/mm.h>
@@ -6515,6 +6518,82 @@ static ssize_t memory_low_write(struct kernfs_open_file *of,
 
 	return nbytes;
 }
+
+#ifdef CONFIG_LIPTON_PUBLIC
+/*
+ * Built-in helpers for App Continuity.  Only the standard v2 memory.low
+ * tunable and aggregate memcg counters are touched; no task is pinned and
+ * no OOM/LMKD policy is bypassed.
+ */
+static struct mem_cgroup *lipton_memcg_get(struct cgroup *cgrp)
+{
+	struct cgroup_subsys_state *css;
+	struct mem_cgroup *memcg;
+
+	if (!cgrp || mem_cgroup_disabled() ||
+	    !cgroup_subsys_on_dfl(memory_cgrp_subsys))
+		return ERR_PTR(-EOPNOTSUPP);
+
+	rcu_read_lock();
+	css = rcu_dereference(cgrp->subsys[memory_cgrp_id]);
+	if (!css || !css_tryget_online(css)) {
+		rcu_read_unlock();
+		return ERR_PTR(-ENOENT);
+	}
+	memcg = mem_cgroup_from_css(css);
+	if (!memcg || mem_cgroup_is_root(memcg)) {
+		css_put(css);
+		rcu_read_unlock();
+		return ERR_PTR(-EINVAL);
+	}
+	rcu_read_unlock();
+	return memcg;
+}
+
+int lipton_cgroup_memory_get(struct cgroup *cgrp, u64 *usage, u64 *low,
+			     u64 *refault_file)
+{
+	struct mem_cgroup *memcg;
+	unsigned long refault;
+
+	if (!usage || !low || !refault_file)
+		return -EINVAL;
+	memcg = lipton_memcg_get(cgrp);
+	if (IS_ERR(memcg))
+		return PTR_ERR(memcg);
+
+	*usage = (u64)page_counter_read(&memcg->memory) * PAGE_SIZE;
+	*low = (u64)READ_ONCE(memcg->memory.low) * PAGE_SIZE;
+	refault = memcg_page_state(memcg, WORKINGSET_REFAULT_FILE);
+	*refault_file = (u64)refault * PAGE_SIZE;
+	css_put(&memcg->css);
+	return 0;
+}
+
+int lipton_cgroup_memory_set_low(struct cgroup *cgrp, u64 low,
+				 u64 *readback)
+{
+	struct mem_cgroup *memcg;
+	unsigned long nr_pages;
+
+	if (low > (u64)totalram_pages() * PAGE_SIZE)
+		return -ERANGE;
+	nr_pages = low >> PAGE_SHIFT;
+	memcg = lipton_memcg_get(cgrp);
+	if (IS_ERR(memcg))
+		return PTR_ERR(memcg);
+
+	page_counter_set_low(&memcg->memory, nr_pages);
+	if (readback)
+		*readback = (u64)READ_ONCE(memcg->memory.low) * PAGE_SIZE;
+	else if (READ_ONCE(memcg->memory.low) != nr_pages) {
+		css_put(&memcg->css);
+		return -EIO;
+	}
+	css_put(&memcg->css);
+	return 0;
+}
+#endif /* CONFIG_LIPTON_PUBLIC */
 
 static int memory_high_show(struct seq_file *m, void *v)
 {
