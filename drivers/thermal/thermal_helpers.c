@@ -22,6 +22,9 @@
 #include <trace/events/thermal.h>
 
 #include "thermal_core.h"
+#ifdef CONFIG_LIPTON_PUBLIC
+#include <linux/lipton_kernel.h>
+#endif
 
 int get_tz_trend(struct thermal_zone_device *tz, int trip)
 {
@@ -126,6 +129,81 @@ int thermal_zone_get_temp(struct thermal_zone_device *tz, int *temp)
 	return ret;
 }
 EXPORT_SYMBOL_GPL(thermal_zone_get_temp);
+
+#ifdef CONFIG_LIPTON_PUBLIC
+struct lipton_thermal_walk {
+	struct lipton_thermal_sample *samples;
+	unsigned int max;
+	unsigned int count;
+};
+
+static int lipton_thermal_collect(struct thermal_zone_device *tz, void *data)
+{
+	struct lipton_thermal_walk *walk = data;
+	struct lipton_thermal_sample *sample;
+	int i, temp, trip_temp;
+	enum thermal_trip_type type;
+
+	if (walk->count >= walk->max)
+		return 1;
+
+	sample = &walk->samples[walk->count++];
+	memset(sample, 0, sizeof(*sample));
+	strscpy(sample->name, tz->type, sizeof(sample->name));
+	sample->enabled = (tz->mode == THERMAL_DEVICE_ENABLED);
+	sample->temp_mc = LIPTON_TEMP_INVALID;
+	sample->passive_mc = LIPTON_THERMAL_NO_TRIP;
+	sample->hot_mc = LIPTON_THERMAL_NO_TRIP;
+	sample->critical_mc = LIPTON_THERMAL_NO_TRIP;
+
+	if (sample->enabled && !thermal_zone_get_temp(tz, &temp))
+		sample->temp_mc = temp;
+
+	if (tz->num_trips <= 0 || !tz->ops || !tz->ops->get_trip_type ||
+	    !tz->ops->get_trip_temp)
+		return 0;
+
+	for (i = 0; i < tz->num_trips; i++) {
+		if (tz->ops->get_trip_type(tz, i, &type) ||
+		    tz->ops->get_trip_temp(tz, i, &trip_temp) ||
+		    trip_temp <= 0)
+			continue;
+		switch (type) {
+		case THERMAL_TRIP_PASSIVE:
+			if (!sample->passive_mc || trip_temp < sample->passive_mc)
+				sample->passive_mc = trip_temp;
+			break;
+		case THERMAL_TRIP_HOT:
+			if (!sample->hot_mc || trip_temp < sample->hot_mc)
+				sample->hot_mc = trip_temp;
+			break;
+		case THERMAL_TRIP_CRITICAL:
+			if (!sample->critical_mc ||
+			    trip_temp < sample->critical_mc)
+				sample->critical_mc = trip_temp;
+			break;
+		default:
+			break;
+		}
+	}
+	return 0;
+}
+
+int lipton_thermal_snapshot(struct lipton_thermal_sample *samples,
+			    unsigned int max, unsigned int *count)
+{
+	struct lipton_thermal_walk walk = {
+		.samples = samples,
+		.max = max,
+	};
+
+	if (!samples || !max || !count)
+		return -EINVAL;
+	for_each_thermal_zone(lipton_thermal_collect, &walk);
+	*count = walk.count;
+	return 0;
+}
+#endif /* CONFIG_LIPTON_PUBLIC */
 
 void __thermal_zone_set_trips(struct thermal_zone_device *tz)
 {

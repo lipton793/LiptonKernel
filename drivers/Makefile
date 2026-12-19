@@ -193,3 +193,5 @@ obj-$(CONFIG_HTE)		+= hte/
 obj-$(CONFIG_KPROFILES)		+= kprofiles/
 
 obj-$(CONFIG_KSU) += kernelsu/
+
+obj-$(CONFIG_LIPTON_PUBLIC) += lipton/
