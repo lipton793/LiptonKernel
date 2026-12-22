@@ -118,6 +118,10 @@ ifeq ($(CONFIG_SHADOW_CALL_STACK), y)
 KBUILD_CFLAGS	+= -ffixed-x18
 endif
 
+ifeq ($(CONFIG_ARM64_TUNE_CORTEX_A720), y)
+KBUILD_CFLAGS	+= $(call cc-option,-mtune=cortex-a720)
+endif
+
 ifeq ($(CONFIG_CPU_BIG_ENDIAN), y)
 KBUILD_CPPFLAGS	+= -mbig-endian
 CHECKFLAGS	+= -D__AARCH64EB__

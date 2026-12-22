@@ -1335,6 +1335,16 @@ config ANDROID_ARM64_WORKAROUND_DMA_BEYOND_POC
 
 endmenu # "ARM errata workarounds via the alternatives framework"
 
+config ARM64_TUNE_CORTEX_A720
+	bool "Tune code generation for ARM Cortex-A720"
+	default n
+	help
+	  Pass -mtune=cortex-a720 to the compiler when supported while keeping
+	  the baseline ARMv8.x ISA unchanged so all cores in heterogeneous
+	  DynamIQ clusters (such as SM8635 Cortex-A520 / A720 / X4) remain
+	  fully supported. Optimizes instruction scheduling and alignment for
+	  Cortex-A720 performance cores.
+
 choice
 	prompt "Page size"
 	default ARM64_4K_PAGES
