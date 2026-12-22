@@ -2,15 +2,24 @@
 /*
  * Lipton App Continuity - bounded, pressure-aware memory.low protection.
  *
- * The active top-app and foreground memory cgroups receive a share of a
- * bounded memory.low budget sized from their current resident memory.  The
- * budget is halved under memory PSI pressure and released when the system is
- * fully memory-stalled.  memory.low is best-effort protection: LMKD, OOM,
- * cgroup high/max, ZRAM and direct reclaim keep working unchanged.
+ * Android ROMs use different memory-cgroup layouts: some keep top-app /
+ * foreground groups on the memory hierarchy, while newer hybrid layouts put
+ * each application process in its own pid_X memory cgroup under apps/uid_Y
+ * while cpu/blkio remain on legacy v1 hierarchies.  This implementation
+ * follows application tasks in the cpu hierarchy's top-app/foreground groups
+ * to their actual memory cgroup objects, so it works on both layouts without
+ * assuming a v2 path name.
+ *
+ * The protection is best-effort memory.low only.  LMKD, OOM, cgroup
+ * high/max, ZRAM and direct reclaim remain untouched.
  */
 #include <linux/kernel.h>
 #include <linux/init.h>
 #include <linux/mm.h>
+#include <linux/sched.h>
+#include <linux/cred.h>
+#include <linux/uidgid.h>
+#include <linux/cgroup.h>
 #include <linux/jiffies.h>
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
@@ -19,9 +28,11 @@
 
 #include "lipton_internal.h"
 
-#define CONT_TARGETS 2
+#define CONT_MAX_TARGETS 16
 
-struct cont_target_runtime {
+struct cont_target {
+	struct mem_cgroup *memcg; /* ref held while non-NULL */
+	bool active;
 	bool applied;
 	u64 saved_low;
 	u64 applied_low;
@@ -39,17 +50,11 @@ static struct cont_config {
 	.budget_mb = 256,
 };
 
-static struct cont_target_runtime cont[CONT_TARGETS];
+static struct cont_target cont[CONT_MAX_TARGETS];
 static u64 cont_share_bytes;
 static u64 cont_budget_effective;
 static bool cont_reduced_by_pressure;
-
-static const enum lipton_cg_role cont_roles[CONT_TARGETS] = {
-	LIPTON_CG_TOP_APP, LIPTON_CG_FOREGROUND,
-};
-static const char *const cont_names[CONT_TARGETS] = {
-	"top_app", "foreground",
-};
+static unsigned int cont_active_targets;
 
 static u64 cont_effective_budget(void)
 {
@@ -59,33 +64,28 @@ static u64 cont_effective_budget(void)
 	return min(configured, cap);
 }
 
-static int cont_release_one_locked(int idx)
+static int cont_release_target_locked(struct cont_target *t)
 {
-	struct cont_target_runtime *t = &cont[idx];
-	struct cgroup *cg;
 	u64 cur = 0, low = 0, refault = 0, readback = 0;
 	int ret;
 
-	if (!t->applied)
+	if (!t->memcg)
 		return 0;
-	cg = lipton_cgroup_get_locked(cont_roles[idx]);
-	if (!cg) {
-		t->applied = false;
-		return 0;
-	}
-	ret = lipton_cgroup_memory_get(cg, &cur, &low, &refault);
-	if (ret == -ENOENT) {
-		t->applied = false;
-		return 0;
-	}
+	ret = lipton_memcg_get_info(t->memcg, &cur, &low, &refault);
 	if (ret)
 		return ret;
+	if (!t->applied) {
+		t->last_low = low;
+		return 0;
+	}
 	if (low != t->applied_low) {
 		/* Someone else changed memory.low: do not clobber it. */
 		t->applied = false;
+		t->applied_low = 0;
+		t->saved_low = 0;
 		return 0;
 	}
-	ret = lipton_cgroup_memory_set_low(cg, t->saved_low, &readback);
+	ret = lipton_memcg_set_low(t->memcg, t->saved_low, &readback);
 	if (ret)
 		return ret;
 	if (readback != t->saved_low)
@@ -93,71 +93,211 @@ static int cont_release_one_locked(int idx)
 	t->applied = false;
 	t->applied_low = 0;
 	t->saved_low = 0;
+	t->last_low = readback;
 	return 0;
+}
+
+static void cont_forget_target_locked(struct cont_target *t)
+{
+	if (t->memcg)
+		lipton_memcg_put(t->memcg);
+	memset(t, 0, sizeof(*t));
+}
+
+static int cont_restore_all_locked(void)
+{
+	int i, first_err = 0;
+
+	for (i = 0; i < CONT_MAX_TARGETS; i++) {
+		int ret;
+
+		if (!cont[i].memcg)
+			continue;
+		ret = cont_release_target_locked(&cont[i]);
+		if (ret) {
+			if (!first_err)
+				first_err = ret;
+			continue; /* keep ref to retry restore next tick */
+		}
+		cont_forget_target_locked(&cont[i]);
+	}
+	cont_active_targets = 0;
+	cont_share_bytes = 0;
+	return first_err;
 }
 
 void lipton_continuity_restore_locked(void)
 {
-	int i;
+	cont_restore_all_locked();
+}
 
-	for (i = 0; i < CONT_TARGETS; i++)
-		cont_release_one_locked(i);
+/* Collect unique application memory cgroups of foreground tasks. */
+static int cont_collect_active_locked(struct mem_cgroup **out)
+{
+	static const enum lipton_cg_role roles[2] = {
+		LIPTON_CG_TOP_APP, LIPTON_CG_FOREGROUND,
+	};
+	int n = 0, r;
+
+	for (r = 0; r < ARRAY_SIZE(roles) && n < CONT_MAX_TARGETS; r++) {
+		struct cgroup *cg;
+		struct css_task_iter it;
+		struct task_struct *task;
+
+		if (!lipton_cgroup_populated_locked(roles[r]))
+			continue;
+		cg = lipton_cgroup_get_locked(roles[r]);
+		if (!cg)
+			continue;
+		css_task_iter_start(&cg->self, CSS_TASK_ITER_PROCS, &it);
+		while ((task = css_task_iter_next(&it))) {
+			kuid_t kuid;
+			uid_t uid;
+			struct mem_cgroup *memcg;
+			bool duplicate = false;
+			int i;
+
+			if (task->flags & PF_KTHREAD)
+				continue;
+			kuid = task_uid(task);
+			if (!uid_valid(kuid))
+				continue;
+			uid = __kuid_val(kuid);
+			if (!((uid >= 10000 && uid <= 19999) ||
+			      (uid >= 90000 && uid <= 99999)))
+				continue;
+			memcg = lipton_memcg_get_from_task(task);
+			if (IS_ERR(memcg))
+				continue;
+			for (i = 0; i < n; i++) {
+				if (out[i] == memcg) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (duplicate || n >= CONT_MAX_TARGETS) {
+				lipton_memcg_put(memcg);
+				continue;
+			}
+			out[n++] = memcg;
+		}
+		css_task_iter_end(&it);
+	}
+	return n;
 }
 
 void lipton_continuity_tick(void)
 {
 	struct lipton_feature *feature = &lipton_cont_feature;
-	struct cont_target_runtime *t;
-	struct cgroup *cg;
+	struct mem_cgroup *active[CONT_MAX_TARGETS] = { };
 	u64 budget, share, target, cur, low, refault, readback, delta, rate;
 	unsigned long now = jiffies, elapsed;
-	int populated = 0, applied_count = 0, any_error = 0;
-	int i, ret;
+	int nactive = 0, applied_count = 0, any_error = 0;
+	int i, j, ret;
 	bool platform_protected = false, in_cooldown = false;
 
-	if (!IS_ENABLED(CONFIG_LIPTON_APP_CONTINUITY)) {
-		lipton_continuity_restore_locked();
-		lipton_feature_set(feature, LIPTON_UNAVAILABLE, "not_compiled", 0);
-		return;
-	}
 	if (!feature->enabled) {
-		for (i = 0; i < CONT_TARGETS; i++) {
-			ret = cont_release_one_locked(i);
-			if (ret)
-				any_error = ret;
-		}
-		if (any_error)
+		ret = cont_restore_all_locked();
+		if (ret)
 			lipton_feature_set(feature, LIPTON_ERROR,
-					   "restore_failed", any_error);
+					   "restore_failed", ret);
 		else
 			lipton_feature_set(feature, LIPTON_DISABLED,
 					   "disabled", 0);
 		return;
 	}
 	if (!lipton_psi.available) {
-		lipton_continuity_restore_locked();
-		lipton_feature_set(feature, LIPTON_UNAVAILABLE,
-				   "psi_unavailable", 0);
+		ret = cont_restore_all_locked();
+		lipton_feature_set(feature,
+				   ret ? LIPTON_ERROR : LIPTON_UNAVAILABLE,
+				   ret ? "restore_failed" : "psi_unavailable",
+				   ret);
+		return;
+	}
+	if (!lipton_memcg_is_available()) {
+		ret = cont_restore_all_locked();
+		lipton_feature_set(feature,
+				   ret ? LIPTON_ERROR : LIPTON_UNAVAILABLE,
+				   ret ? "restore_failed" :
+				   "memory_controller_unavailable", ret);
 		return;
 	}
 	if (!lipton_cgroup_get_locked(LIPTON_CG_TOP_APP) &&
 	    !lipton_cgroup_get_locked(LIPTON_CG_FOREGROUND)) {
-		lipton_continuity_restore_locked();
-		lipton_feature_set(feature, LIPTON_UNAVAILABLE,
-				   "missing_cgroup", 0);
+		ret = cont_restore_all_locked();
+		lipton_feature_set(feature,
+				   ret ? LIPTON_ERROR : LIPTON_UNAVAILABLE,
+				   ret ? "restore_failed" : "missing_cgroup",
+				   ret);
 		return;
 	}
-	for (i = 0; i < CONT_TARGETS; i++)
-		if (lipton_cgroup_populated_locked(cont_roles[i]))
-			populated++;
-	if (!populated) {
-		for (i = 0; i < CONT_TARGETS; i++) {
-			ret = cont_release_one_locked(i);
-			if (ret)
-				any_error = ret;
-			cont[i].prev_refault_jiffies = 0;
-			cont[i].refault_bps = 0;
+
+	/* Under full memory stall our extra protection yields completely. */
+	if (lipton_psi.mem_full) {
+		ret = cont_restore_all_locked();
+		cont_reduced_by_pressure = false;
+		if (ret)
+			lipton_feature_set(feature, LIPTON_ERROR,
+					   "restore_failed", ret);
+		else
+			lipton_feature_set(feature, LIPTON_LIMITED,
+					   "high_memory_pressure", 0);
+		return;
+	}
+
+	for (i = 0; i < CONT_MAX_TARGETS; i++)
+		cont[i].active = false;
+	nactive = cont_collect_active_locked(active);
+
+	/* Match collected memcg refs with existing targets or allocate slots. */
+	for (i = 0; i < nactive; i++) {
+		struct cont_target *slot = NULL;
+
+		for (j = 0; j < CONT_MAX_TARGETS; j++) {
+			if (cont[j].memcg == active[i]) {
+				slot = &cont[j];
+				break;
+			}
 		}
+		if (slot) {
+			slot->active = true;
+			lipton_memcg_put(active[i]); /* target holds its own ref */
+			active[i] = NULL;
+			continue;
+		}
+		for (j = 0; j < CONT_MAX_TARGETS; j++) {
+			if (!cont[j].memcg) {
+				slot = &cont[j];
+				break;
+			}
+		}
+		if (slot) {
+			memset(slot, 0, sizeof(*slot));
+			slot->memcg = active[i];
+			slot->active = true;
+			active[i] = NULL;
+		} else {
+			lipton_memcg_put(active[i]);
+			active[i] = NULL;
+		}
+	}
+
+	/* Release targets whose apps left top-app/foreground. */
+	for (i = 0; i < CONT_MAX_TARGETS; i++) {
+		if (!cont[i].memcg || cont[i].active)
+			continue;
+		ret = cont_release_target_locked(&cont[i]);
+		if (ret) {
+			any_error = ret;
+			continue;
+		}
+		cont_forget_target_locked(&cont[i]);
+	}
+
+	if (!nactive) {
+		cont_active_targets = 0;
+		cont_share_bytes = 0;
+		cont_reduced_by_pressure = false;
 		if (any_error)
 			lipton_feature_set(feature, LIPTON_ERROR,
 					   "restore_failed", any_error);
@@ -167,54 +307,25 @@ void lipton_continuity_tick(void)
 		return;
 	}
 
-	/* Under full memory stall our extra protection yields completely. */
-	if (lipton_psi.mem_full) {
-		for (i = 0; i < CONT_TARGETS; i++) {
-			ret = cont_release_one_locked(i);
-			if (ret)
-				any_error = ret;
-		}
-		cont_reduced_by_pressure = false;
-		if (any_error)
-			lipton_feature_set(feature, LIPTON_ERROR,
-					   "restore_failed", any_error);
-		else
-			lipton_feature_set(feature, LIPTON_LIMITED,
-					   "high_memory_pressure", 0);
-		return;
-	}
-
 	budget = cont_effective_budget();
 	cont_budget_effective = budget;
-	share = budget / populated;
+	share = budget / nactive;
 	cont_reduced_by_pressure = lipton_psi.mem;
 	if (cont_reduced_by_pressure)
 		share /= 2;
 	share = round_down(share, PAGE_SIZE);
 	cont_share_bytes = share;
 
-	for (i = 0; i < CONT_TARGETS; i++) {
-		t = &cont[i];
-		if (!lipton_cgroup_populated_locked(cont_roles[i])) {
-			ret = cont_release_one_locked(i);
-			if (ret)
-				any_error = ret;
-			t->prev_refault_jiffies = 0;
-			t->refault_bps = 0;
-			t->last_usage = 0;
-			t->last_refault = 0;
-			continue;
-		}
-		cg = lipton_cgroup_get_locked(cont_roles[i]);
-		if (!cg)
-			continue;
+	for (i = 0; i < CONT_MAX_TARGETS; i++) {
+		struct cont_target *t = &cont[i];
 
-		ret = lipton_cgroup_memory_get(cg, &cur, &low, &refault);
+		if (!t->memcg || !t->active)
+			continue;
+		ret = lipton_memcg_get_info(t->memcg, &cur, &low, &refault);
 		if (ret) {
 			any_error = ret;
 			continue;
 		}
-		/* Track cumulative file workingset refaults; profile is aggregate. */
 		delta = 0;
 		if (t->prev_refault_jiffies && refault >= t->last_refault)
 			delta = refault - t->last_refault;
@@ -233,7 +344,6 @@ void lipton_continuity_tick(void)
 
 		if (t->applied) {
 			if (low != t->applied_low) {
-				/* Platform overwrote our value: relinquish cleanly. */
 				t->applied = false;
 				t->applied_low = 0;
 				t->saved_low = 0;
@@ -241,14 +351,14 @@ void lipton_continuity_tick(void)
 				continue;
 			}
 			if (!target || target <= t->saved_low) {
-				ret = cont_release_one_locked(i);
+				ret = cont_release_target_locked(t);
 				if (ret)
 					any_error = ret;
 				continue;
 			}
 			if (target != t->applied_low) {
-				ret = lipton_cgroup_memory_set_low(cg, target,
-								   &readback);
+				ret = lipton_memcg_set_low(t->memcg, target,
+							   &readback);
 				if (ret || readback != target) {
 					any_error = ret ?: -EIO;
 					continue;
@@ -272,7 +382,7 @@ void lipton_continuity_tick(void)
 			in_cooldown = true;
 			continue;
 		}
-		ret = lipton_cgroup_memory_set_low(cg, target, &readback);
+		ret = lipton_memcg_set_low(t->memcg, target, &readback);
 		if (ret || readback != target) {
 			any_error = ret ?: -EIO;
 			continue;
@@ -284,6 +394,7 @@ void lipton_continuity_tick(void)
 		applied_count++;
 	}
 
+	cont_active_targets = nactive;
 	if (any_error) {
 		lipton_feature_set(feature, LIPTON_ERROR,
 				   "apply_or_read_failed", any_error);
@@ -374,26 +485,27 @@ static ssize_t cont_readback_show(struct kobject *kobj,
 
 	mutex_lock(&lipton_core_lock);
 	off += scnprintf(buf + off, size - off,
-			 "configured_budget_mb=%u\neffective_budget_bytes=%llu\nshare_bytes=%llu\npressure_scaled=%u\n",
+			 "configured_budget_mb=%u\neffective_budget_bytes=%llu\nshare_bytes=%llu\npressure_scaled=%u\nactive_targets=%u\n",
 			 cont_cfg.budget_mb,
 			 (unsigned long long)cont_budget_effective,
 			 (unsigned long long)cont_share_bytes,
-			 cont_reduced_by_pressure ? 1U : 0U);
-	for (i = 0; i < CONT_TARGETS; i++) {
-		const struct cont_target_runtime *t = &cont[i];
+			 cont_reduced_by_pressure ? 1U : 0U,
+			 cont_active_targets);
+	for (i = 0; i < CONT_MAX_TARGETS; i++) {
+		const struct cont_target *t = &cont[i];
 
+		if (!t->memcg)
+			continue;
 		off += scnprintf(buf + off, size - off,
-				 "%s.present=%u\n%s.current_bytes=%llu\n%s.low_bytes=%llu\n%s.applied_bytes=%llu\n%s.saved_low_bytes=%llu\n%s.refault_file_bytes=%llu\n%s.refault_rate_bps=%llu\n",
-				 cont_names[i],
-				 lipton_cgroup_populated_locked(cont_roles[i]) ? 1U : 0U,
-				 cont_names[i], (unsigned long long)t->last_usage,
-				 cont_names[i], (unsigned long long)t->last_low,
-				 cont_names[i],
+				 "target.%d.present=%u\ntarget.%d.current_bytes=%llu\ntarget.%d.low_bytes=%llu\ntarget.%d.applied_bytes=%llu\ntarget.%d.saved_low_bytes=%llu\ntarget.%d.refault_file_bytes=%llu\ntarget.%d.refault_rate_bps=%llu\n",
+				 i, t->active ? 1U : 0U,
+				 i, (unsigned long long)t->last_usage,
+				 i, (unsigned long long)t->last_low,
+				 i,
 				 (unsigned long long)(t->applied ? t->applied_low : 0),
-				 cont_names[i],
-				 (unsigned long long)t->saved_low,
-				 cont_names[i], (unsigned long long)t->last_refault,
-				 cont_names[i], (unsigned long long)t->refault_bps);
+				 i, (unsigned long long)t->saved_low,
+				 i, (unsigned long long)t->last_refault,
+				 i, (unsigned long long)t->refault_bps);
 	}
 	mutex_unlock(&lipton_core_lock);
 	return off;
@@ -420,17 +532,11 @@ static ssize_t cont_reset_store(struct kobject *kobj,
 
 void lipton_continuity_reset_config_locked(void)
 {
-	int i;
-
 	cont_cfg.budget_mb = 256;
 	cont_share_bytes = 0;
 	cont_budget_effective = 0;
 	cont_reduced_by_pressure = false;
-	for (i = 0; i < CONT_TARGETS; i++) {
-		cont[i].prev_refault_jiffies = 0;
-		cont[i].refault_bps = 0;
-		cont[i].cooldown_until = 0;
-	}
+	cont_active_targets = 0;
 	lipton_continuity_restore_locked();
 }
 

@@ -59,8 +59,8 @@
 #define PON_REG_RT_STS        0x10U
 
 static DEFINE_MUTEX(lfb_lock);
-static phys_addr_t lfb_phys = 0xe3940000ULL;
-static size_t lfb_size = 0x2b00000UL;
+static phys_addr_t lfb_phys;
+static size_t lfb_size;
 static void *lfb_base;
 static bool lfb_is_wb;
 static int lfb_open_cnt;
@@ -368,16 +368,13 @@ static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason rea
 	if (reason != KMSG_DUMP_PANIC)
 		return;
 
-	if (!lfb_font)
-		lfb_font = find_font("VGA8x16");
-	if (!lfb_font)
-		lfb_font = get_default_font(LFB_W, LFB_H, 0xFFFFFFFFU, 0xFFFFFFFFU);
-	if (!lfb_base) {
-		lfb_base = phys_to_virt(lfb_phys);
-		lfb_is_wb = true;
-	}
-	if (!lfb_base || !lfb_font)
+	/* Never race an unmap or assume ownership after DRM handoff. */
+	if (!mutex_trylock(&lfb_lock))
 		return;
+	if (!lfb_base || !lfb_font) {
+		mutex_unlock(&lfb_lock);
+		return;
+	}
 
 	esc_state = 0;
 	dirty_y0 = LFB_H;
@@ -385,7 +382,7 @@ static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason rea
 	lfb_clear_full(COL_PANIC_BG);
 	cur_fg = COL_RED;
 	lfb_puts_raw("====================================================================\n");
-	lfb_puts_raw("  LIPTONKERNEL 6.1.194 KERNEL PANIC DUMP (HOLD POWER 10s TO REBOOT)\n");
+	lfb_puts_raw("  LiptonKernel Keemun 6.1.195 | PANIC\n");
 	lfb_puts_raw("====================================================================\n\n");
 	cur_fg = COL_FG;
 
@@ -418,7 +415,7 @@ static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason rea
 		lfb_puts_raw("  (kmsg_dump_get_buffer returned empty)\n");
 	}
 	lfb_flush_dirty();
-	/* No auto-reboot: leave panic trace cleanly on screen until manual hard reset */
+	mutex_unlock(&lfb_lock);
 }
 
 static struct kmsg_dumper lfb_dumper = {
@@ -426,15 +423,49 @@ static struct kmsg_dumper lfb_dumper = {
 	.max_reason = KMSG_DUMP_PANIC,
 };
 
+static void __maybe_unused lfb_boot_log(void)
+{
+	static char tail[4096];
+	struct kmsg_dump_iter iter;
+	size_t n = 0, i, start = 0;
+	int lines = 0;
+
+	kmsg_dump_rewind(&iter);
+	if (!kmsg_dump_get_buffer(&iter, false, tail, sizeof(tail), &n) || !n)
+		return;
+	for (i = n; i; i--)
+		if (tail[i - 1] == '\n' && ++lines > 46) {
+			start = i;
+			break;
+		}
+	lfb_clear_full(COL_BG);
+	cur_fg = COL_CYAN;
+	lfb_puts_raw("Keemun 6.1.195 | early kernel log | before Android init\n\n");
+	cur_fg = COL_FG;
+	for (i = start; i < n && cur_row < 67; i++) {
+		unsigned char c = tail[i];
+
+		if (c == '\n')
+			lfb_newline();
+		else if (cur_col < LFB_COLS)
+			lfb_putc(c >= 32 && c <= 126 ? c : ' ');
+	}
+	lfb_flush_dirty();
+}
+
 static int lfb_open(struct inode *inode, struct file *filp)
 {
 	int ret = 0;
 
+	if (!lfb_size)
+		return -ENODEV;
 	mutex_lock(&lfb_lock);
 	if (lfb_open_cnt == 0) {
 		lfb_font = find_font("VGA8x16");
-		if (!lfb_font)
-			lfb_font = get_default_font(LFB_W, LFB_H, 0xFFFFFFFFU, 0xFFFFFFFFU);
+		if (!lfb_font) {
+			ret = -ENODEV;
+			goto out;
+		}
 
 		lfb_base = memremap(lfb_phys, lfb_size, MEMREMAP_WB);
 		if (lfb_base) {
@@ -454,6 +485,8 @@ static int lfb_open(struct inode *inode, struct file *filp)
 		cur_bg = COL_BG;
 		dirty_y0 = LFB_H;
 		dirty_y1 = 0;
+		if (current->pid == 1)
+			do { } while (0); /* lfb_boot_log disabled */
 	}
 	lfb_open_cnt++;
 out:
@@ -557,14 +590,18 @@ static int __init lipton_rescue_fb_init(void)
 
 	rmem = of_find_node_by_path("/reserved-memory");
 	if (rmem) {
-		np = of_find_node_by_name(rmem, "splash_region");
+		np = of_get_child_by_name(rmem, "splash_region");
 		if (!np)
-			np = of_find_node_by_name(rmem, "cont_splash_region");
+			np = of_get_child_by_name(rmem, "cont_splash_region");
 		if (np) {
-			if (of_address_to_resource(np, 0, &res) == 0 &&
+			if (of_device_is_available(np) &&
+			    of_address_to_resource(np, 0, &res) == 0 &&
+			    res.start == 0xe3940000ULL &&
+			    !of_property_read_bool(np, "reusable") &&
+			    !of_property_read_bool(np, "no-map") &&
 			    resource_size(&res) >= (LFB_W * LFB_H * 4)) {
 				lfb_phys = res.start;
-				lfb_size = resource_size(&res);
+				lfb_size = LFB_STRIDE * LFB_H;
 			}
 			of_node_put(np);
 		}
@@ -595,9 +632,34 @@ static int __init lipton_rescue_fb_init(void)
 		break;
 	}
 
+	if (!lfb_size)
+		pr_warn("Keemun: no validated peridot splash; console disabled\n");
 	kmsg_dump_register(&lfb_dumper);
 	pr_info("lipton_rescue_fb: splash @ %pa, spmi core=%pa obs=%pa ee=%u\n",
 		&lfb_phys, &spmi_core_phys, &spmi_obs_phys, spmi_ee);
 	return misc_register(&lfb_misc);
 }
 device_initcall(lipton_rescue_fb_init);
+
+/* A first checkpoint even if the embedded init cannot be executed. */
+static int __init keemun_boot_checkpoint(void)
+{
+	if (!lfb_size)
+		return 0;
+	mutex_lock(&lfb_lock);
+	if (!lfb_open_cnt && (lfb_font = find_font("VGA8x16"))) {
+		lfb_base = memremap(lfb_phys, lfb_size, MEMREMAP_WB);
+		if (lfb_base) {
+			lfb_is_wb = true;
+			dirty_y0 = LFB_H;
+			dirty_y1 = 0;
+			pr_info("Keemun: late init, waiting for Rescue Stage 1\n");
+			do { } while (0); /* lfb_boot_log disabled */
+			memunmap(lfb_base);
+			lfb_base = NULL;
+		}
+	}
+	mutex_unlock(&lfb_lock);
+	return 0;
+}
+late_initcall_sync(keemun_boot_checkpoint);

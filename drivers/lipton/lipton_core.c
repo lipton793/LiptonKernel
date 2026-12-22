@@ -3,8 +3,8 @@
  * LiptonKernel public edition - policy coordination core.
  *
  * One bounded monitor thread samples already-accounted PSI events, resolves
- * Android cgroup v2 groups, and invokes each subsystem in a fixed priority
- * order.  Platform-owned tunables are never overwritten blindly: every
+ * Android cgroup groups (including hybrid v1 cpu/blkio + v2 memory layouts),
+ * and invokes each subsystem in a fixed priority order.  Platform-owned tunables are never overwritten blindly: every
  * subsystem reads back the current value, saves it before its own bounded
  * intervention, and only restores when the value is still the one it wrote.
  */
@@ -24,8 +24,12 @@
 #include <linux/sysfs.h>
 #include <linux/string.h>
 #include <linux/utsname.h>
+#include <linux/lipton_kernel.h>
 
 #include "lipton_internal.h"
+
+extern struct cgroup_subsys cpu_cgrp_subsys;
+extern struct cgroup_subsys io_cgrp_subsys;
 
 DEFINE_MUTEX(lipton_core_lock);
 
@@ -172,12 +176,13 @@ static bool any_enabled_locked(void)
 	       lipton_storage_feature.state == LIPTON_ERROR;
 }
 
-/* ------------------------- cgroup v2 resolution ------------------------- */
+/* -------------------- Android cgroup resolution ------------------------- */
 
 struct cgroup *lipton_cgroup_get_locked(enum lipton_cg_role role)
 {
 	struct lipton_cg_slot *slot;
 	struct cgroup *cgrp;
+	struct cgroup_subsys *ss;
 
 	if (role < 0 || role >= LIPTON_CG_ROLES)
 		return NULL;
@@ -187,7 +192,10 @@ struct cgroup *lipton_cgroup_get_locked(enum lipton_cg_role role)
 	if (slot->retry_at && time_before(jiffies, slot->retry_at))
 		return NULL;
 
-	cgrp = cgroup_get_from_path(cg_paths[role]);
+	/* CPU names live on the cpu hierarchy; background lives on blkio. */
+	ss = role == LIPTON_CG_BACKGROUND ? &io_cgrp_subsys :
+					    &cpu_cgrp_subsys;
+	cgrp = lipton_cgroup_get_child(ss, cg_paths[role]);
 	if (IS_ERR_OR_NULL(cgrp)) {
 		slot->retry_at = jiffies + 2 * HZ;
 		return NULL;
@@ -217,7 +225,7 @@ static void refresh_cgroups_locked(void)
 	for (i = 0; i < LIPTON_CG_ROLES; i++) {
 		struct cgroup *cgrp = lipton_cgroup_get_locked(i);
 
-		cg_slots[i].populated = cgrp && cgroup_is_populated(cgrp);
+		cg_slots[i].populated = cgrp && lipton_cgroup_has_tasks(cgrp);
 	}
 }
 
@@ -412,6 +420,8 @@ static unsigned int capabilities_mask(void)
 		cap |= LIPTON_CAP_STORAGE;
 	if (IS_ENABLED(CONFIG_LIPTON_USB_IMAGEDRIVE))
 		cap |= LIPTON_CAP_IMAGEDRIVE;
+	if (IS_ENABLED(CONFIG_LIPTON_PANIC))
+		cap |= LIPTON_CAP_PANIC;
 	return cap;
 }
 
@@ -508,6 +518,76 @@ static ssize_t imagedrive_implementation_show(struct kobject *kobj,
 {
 	return sysfs_emit(buf, "configfs_mass_storage_userspace\n");
 }
+
+static atomic64_t lipton_usb_read_bytes = ATOMIC64_INIT(0);
+static atomic64_t lipton_usb_write_bytes = ATOMIC64_INIT(0);
+static atomic64_t lipton_usb_io_errors = ATOMIC64_INIT(0);
+static atomic64_t lipton_usb_reset_count = ATOMIC64_INIT(0);
+
+void lipton_usb_stat_read(u64 bytes)
+{
+	if (bytes)
+		atomic64_add((s64)bytes, &lipton_usb_read_bytes);
+}
+
+void lipton_usb_stat_write(u64 bytes)
+{
+	if (bytes)
+		atomic64_add((s64)bytes, &lipton_usb_write_bytes);
+}
+
+void lipton_usb_stat_error(void)
+{
+	atomic64_inc(&lipton_usb_io_errors);
+}
+
+void lipton_usb_stat_reset(void)
+{
+	atomic64_inc(&lipton_usb_reset_count);
+}
+
+static ssize_t io_read_bytes_show(struct kobject *kobj,
+				  struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%lld\n",
+			  (long long)atomic64_read(&lipton_usb_read_bytes));
+}
+
+static ssize_t io_write_bytes_show(struct kobject *kobj,
+				   struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%lld\n",
+			  (long long)atomic64_read(&lipton_usb_write_bytes));
+}
+
+static ssize_t io_errors_show(struct kobject *kobj,
+			      struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%lld\n",
+			  (long long)atomic64_read(&lipton_usb_io_errors));
+}
+
+static ssize_t usb_reset_count_show(struct kobject *kobj,
+				    struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%lld\n",
+			  (long long)atomic64_read(&lipton_usb_reset_count));
+}
+
+static ssize_t stats_reset_store(struct kobject *kobj,
+				 struct kobj_attribute *attr,
+				 const char *buf, size_t count)
+{
+	u32 val;
+
+	if (kstrtou32(buf, 10, &val) || val != 1)
+		return -EINVAL;
+	atomic64_set(&lipton_usb_read_bytes, 0);
+	atomic64_set(&lipton_usb_write_bytes, 0);
+	atomic64_set(&lipton_usb_io_errors, 0);
+	atomic64_set(&lipton_usb_reset_count, 0);
+	return count;
+}
 #endif
 
 static ssize_t reset_store(struct kobject *kobj, struct kobj_attribute *attr,
@@ -580,6 +660,16 @@ static struct kobj_attribute imagedrive_available_attr =
 	__ATTR_RO(imagedrive_available);
 static struct kobj_attribute imagedrive_implementation_attr =
 	__ATTR_RO(imagedrive_implementation);
+static struct kobj_attribute imagedrive_io_read_attr =
+	__ATTR_RO(io_read_bytes);
+static struct kobj_attribute imagedrive_io_write_attr =
+	__ATTR_RO(io_write_bytes);
+static struct kobj_attribute imagedrive_io_errors_attr =
+	__ATTR_RO(io_errors);
+static struct kobj_attribute imagedrive_usb_reset_attr =
+	__ATTR_RO(usb_reset_count);
+static struct kobj_attribute imagedrive_stats_reset_attr =
+	__ATTR(stats_reset, 0200, NULL, stats_reset_store);
 #endif
 
 static struct attribute *lipton_root_attrs[] = {
@@ -614,6 +704,11 @@ static int __init lipton_core_init(void)
 			sysfs_create_file(usb, &imagedrive_available_attr.attr);
 			sysfs_create_file(usb,
 					  &imagedrive_implementation_attr.attr);
+			sysfs_create_file(usb, &imagedrive_io_read_attr.attr);
+			sysfs_create_file(usb, &imagedrive_io_write_attr.attr);
+			sysfs_create_file(usb, &imagedrive_io_errors_attr.attr);
+			sysfs_create_file(usb, &imagedrive_usb_reset_attr.attr);
+			sysfs_create_file(usb, &imagedrive_stats_reset_attr.attr);
 		}
 	}
 #endif
@@ -640,6 +735,11 @@ static int __init lipton_core_init(void)
 	}
 	if (IS_ENABLED(CONFIG_LIPTON_STORAGE_SHIELD)) {
 		ret = lipton_storage_init();
+		if (ret)
+			goto err_root;
+	}
+	if (IS_ENABLED(CONFIG_LIPTON_PANIC)) {
+		ret = lipton_panic_init();
 		if (ret)
 			goto err_root;
 	}
