@@ -66,4 +66,13 @@ config LIPTON_USB_IMAGEDRIVE
 	  LiptonManager.  Image selection, validation and ConfigFS gadget
 	  lifecycle are handled by the restricted userspace helper.
 
+config LIPTON_PANIC
+	bool "Lipton Panic Engine kernel coordination node"
+	default y
+	help
+	  Exposes a minimal fixed-enum coordination interface under
+	  /sys/kernel/lipton/panic/ for the userspace Lipton Panic Engine.
+	  No shell strings, keys or destructive operations are implemented
+	  in kernel space.
+
 endif # LIPTON_PUBLIC

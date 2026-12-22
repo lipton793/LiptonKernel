@@ -15,6 +15,7 @@
 #define LIPTON_CAP_SUSTAIN	BIT(3)
 #define LIPTON_CAP_STORAGE	BIT(4)
 #define LIPTON_CAP_IMAGEDRIVE	BIT(5)
+#define LIPTON_CAP_PANIC	BIT(6)
 
 enum lipton_state {
 	LIPTON_DISABLED = 0,
@@ -96,6 +97,8 @@ int lipton_sustain_init(void);
 bool lipton_sustain_tick(void);
 void lipton_sustain_restore_locked(void);
 void lipton_sustain_reset_config_locked(void);
+
+int lipton_panic_init(void);
 
 int lipton_storage_init(void);
 void lipton_storage_tick(void);

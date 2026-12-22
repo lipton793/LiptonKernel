@@ -11095,8 +11095,8 @@ lipton_uclamp_css_get(struct cgroup *cgrp)
 {
 	struct cgroup_subsys_state *css;
 
-	if (!cgrp || !cgroup_subsys_on_dfl(cpu_cgrp_subsys))
-		return ERR_PTR(-EOPNOTSUPP);
+	if (!cgrp)
+		return ERR_PTR(-EINVAL);
 
 	rcu_read_lock();
 	css = rcu_dereference(cgrp->subsys[cpu_cgrp_id]);
