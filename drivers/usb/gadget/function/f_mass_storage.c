@@ -207,6 +207,7 @@
 static const char fsg_string_interface[] = "Mass Storage";
 
 #include "storage_common.h"
+#include <linux/lipton_kernel.h>
 #include "f_mass_storage.h"
 
 /* Static strings, in UTF-8 (for simplicity we use only ASCII characters) */
@@ -491,6 +492,7 @@ static int fsg_setup(struct usb_function *f,
 		 * and reinitialize our state.
 		 */
 		DBG(fsg, "bulk reset request\n");
+		lipton_usb_stat_reset();
 		raise_exception(fsg->common, FSG_STATE_PROTOCOL_RESET);
 		return USB_GADGET_DELAYED_STATUS;
 
@@ -701,6 +703,8 @@ static int do_read(struct fsg_common *common)
 			     (int)nread, amount);
 			nread = round_down(nread, curlun->blksize);
 		}
+		if (nread > 0)
+			lipton_usb_stat_read((u64)nread);
 		file_offset  += nread;
 		amount_left  -= nread;
 		common->residue -= nread;
@@ -715,6 +719,7 @@ static int do_read(struct fsg_common *common)
 
 		/* If an error occurred, report it and its position */
 		if (nread < amount) {
+			lipton_usb_stat_error();
 			curlun->sense_data = SS_UNRECOVERED_READ_ERROR;
 			curlun->sense_data_info =
 					file_offset >> curlun->blkbits;
@@ -901,12 +906,15 @@ static int do_write(struct fsg_common *common)
 					(int) nwritten, amount);
 			nwritten = round_down(nwritten, curlun->blksize);
 		}
+		if (nwritten > 0)
+			lipton_usb_stat_write((u64)nwritten);
 		file_offset += nwritten;
 		amount_left_to_write -= nwritten;
 		common->residue -= nwritten;
 
 		/* If an error occurred, report it and its position */
 		if (nwritten < amount) {
+			lipton_usb_stat_error();
 			curlun->sense_data = SS_WRITE_ERROR;
 			curlun->sense_data_info =
 					file_offset >> curlun->blkbits;
@@ -936,8 +944,10 @@ static int do_synchronize_cache(struct fsg_common *common)
 	/* We ignore the requested LBA and write out all file's
 	 * dirty data buffers. */
 	rc = fsg_lun_fsync_sub(curlun);
-	if (rc)
+	if (rc) {
+		lipton_usb_stat_error();
 		curlun->sense_data = SS_WRITE_ERROR;
+	}
 	return 0;
 }
 

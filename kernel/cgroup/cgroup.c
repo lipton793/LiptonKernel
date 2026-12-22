@@ -61,6 +61,9 @@
 #include <linux/sched/deadline.h>
 #include <linux/psi.h>
 #include <net/sock.h>
+#ifdef CONFIG_LIPTON_PUBLIC
+#include <linux/lipton_kernel.h>
+#endif
 
 #define CREATE_TRACE_POINTS
 #include <trace/events/cgroup.h>
@@ -7182,3 +7185,51 @@ static int __init cgroup_sysfs_init(void)
 subsys_initcall(cgroup_sysfs_init);
 
 #endif /* CONFIG_SYSFS */
+
+#ifdef CONFIG_LIPTON_PUBLIC
+/*
+ * Keemun public helpers: Android ROMs may mount cpu/blkio controllers on
+ * legacy v1 hierarchies while keeping memory on the default v2 hierarchy.
+ * Locate a named direct child on whichever hierarchy owns @ss so the
+ * coordinator does not assume a single cgroup v2 layout.
+ */
+struct cgroup *lipton_cgroup_get_child(struct cgroup_subsys *ss,
+					const char *name)
+{
+	struct cgroup *root, *pos, *found = ERR_PTR(-ENOENT);
+	char cname[256];
+
+	if (!ss || !name)
+		return ERR_PTR(-EINVAL);
+	cgroup_lock();
+	if (!ss->root) {
+		cgroup_unlock();
+		return found;
+	}
+	root = &ss->root->cgrp;
+	cgroup_for_each_live_child(pos, root) {
+		if (cgroup_name(pos, cname, sizeof(cname)) > 0 &&
+		    !strcmp(cname, name) && cgroup_tryget(pos)) {
+			found = pos;
+			break;
+		}
+	}
+	cgroup_unlock();
+	return found;
+}
+
+bool lipton_cgroup_has_tasks(struct cgroup *cgrp)
+{
+	struct css_task_iter it;
+	struct task_struct *task;
+	bool has;
+
+	if (!cgrp || cgroup_is_dead(cgrp))
+		return false;
+	css_task_iter_start(&cgrp->self, 0, &it);
+	task = css_task_iter_next(&it);
+	has = task != NULL;
+	css_task_iter_end(&it);
+	return has;
+}
+#endif /* CONFIG_LIPTON_PUBLIC */
