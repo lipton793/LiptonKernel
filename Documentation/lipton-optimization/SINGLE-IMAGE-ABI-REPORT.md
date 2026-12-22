@@ -1,3 +1,5 @@
+> **Примечание (обновлено):** Требование единого бинарного `Image` заменено архитектурой **Universal MultiABI** (один публичный `LiptonKernel-6.1.195-Keemun.zip` с автовыбором совместимого образа и дедупликацией `cpio + xz -9`). Актуальный отчёт: [`MULTIABI-ARCHITECTURE.md`](MULTIABI-ARCHITECTURE.md).
+
 # LiptonKernel 6.1.195 Keemun — Single-Image Universal ZIP & ABI Blocker Report
 
 ## 1. Единый установочный артефакт
