@@ -202,6 +202,16 @@ struct teo_cpu {
 
 static DEFINE_PER_CPU(struct teo_cpu, teo_cpus);
 
+static void teo_decay(unsigned int *metric)
+{
+	unsigned int delta = *metric >> DECAY_SHIFT;
+
+	if (delta)
+		*metric -= delta;
+	else
+		*metric = 0;
+}
+
 unsigned long teo_cpu_get_util_threshold(int cpu)
 {
 	struct teo_cpu *cpu_data = per_cpu_ptr(&teo_cpus, cpu);
@@ -284,8 +294,8 @@ static void teo_update(struct cpuidle_driver *drv, struct cpuidle_device *dev)
 		s64 target_residency_ns = drv->states[i].target_residency_ns;
 		struct teo_bin *bin = &cpu_data->state_bins[i];
 
-		bin->hits -= bin->hits >> DECAY_SHIFT;
-		bin->intercepts -= bin->intercepts >> DECAY_SHIFT;
+		teo_decay(&bin->hits);
+		teo_decay(&bin->intercepts);
 
 		cpu_data->total += bin->hits + bin->intercepts;
 
