@@ -802,10 +802,14 @@ static int qcom_slim_ngd_init_rx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	return 0;
 
 rx_post_err:
-	if (!ctrl->r_mem.is_r_mem)
+	dmaengine_terminate_sync(ctrl->dma_rx_channel);
+	if (!ctrl->r_mem.is_r_mem) {
 		dma_free_coherent(dev, size, ctrl->rx_base, ctrl->rx_phys_base);
+		ctrl->rx_base = NULL;
+	}
 rel_rx:
 	dma_release_channel(ctrl->dma_rx_channel);
+	ctrl->dma_rx_channel = NULL;
 	return ret;
 }
 
@@ -849,6 +853,7 @@ static int qcom_slim_ngd_init_tx_msgq(struct qcom_slim_ngd_ctrl *ctrl)
 	return 0;
 rel_tx:
 	dma_release_channel(ctrl->dma_tx_channel);
+	ctrl->dma_tx_channel = NULL;
 	return ret;
 }
 
