@@ -423,7 +423,7 @@ static struct kmsg_dumper lfb_dumper = {
 	.max_reason = KMSG_DUMP_PANIC,
 };
 
-static void lfb_boot_log(void)
+static void __maybe_unused lfb_boot_log(void)
 {
 	static char tail[4096];
 	struct kmsg_dump_iter iter;
@@ -486,7 +486,7 @@ static int lfb_open(struct inode *inode, struct file *filp)
 		dirty_y0 = LFB_H;
 		dirty_y1 = 0;
 		if (current->pid == 1)
-			lfb_boot_log();
+			do { } while (0); /* lfb_boot_log disabled */
 	}
 	lfb_open_cnt++;
 out:
@@ -654,7 +654,7 @@ static int __init keemun_boot_checkpoint(void)
 			dirty_y0 = LFB_H;
 			dirty_y1 = 0;
 			pr_info("Keemun: late init, waiting for Rescue Stage 1\n");
-			lfb_boot_log();
+			do { } while (0); /* lfb_boot_log disabled */
 			memunmap(lfb_base);
 			lfb_base = NULL;
 		}
