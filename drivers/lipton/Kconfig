@@ -1,0 +1,78 @@
+config LIPTON_PUBLIC
+	bool "LiptonKernel public feature suite"
+	depends on ARM64 && PSI && CGROUPS && MEMCG && CGROUP_SCHED && \
+		   FAIR_GROUP_SCHED && UCLAMP_TASK_GROUP && THERMAL && \
+		   CPU_FREQ && PM && BLK_CGROUP && BLK_DEV_THROTTLING && \
+		   USB_CONFIGFS && USB_CONFIGFS_MASS_STORAGE
+	default n
+	help
+	  Built-in, non-overclocking policy features for LiptonKernel:
+	  FrameGuard, App Continuity, Predictive Launch coordination,
+	  Sustain Engine, Storage Shield and USB ImageDrive capability.
+	  Every feature is disabled at boot, individually switchable and
+	  restores platform-owned parameters on disable or reset.
+
+if LIPTON_PUBLIC
+
+config LIPTON_FRAMEGUARD
+	bool "Lipton FrameGuard (bounded top-app utilisation clamp)"
+	default y
+	help
+	  Temporarily raises the requested minimum utilisation of the
+	  top-app (or foreground) cgroup in response to PSI CPU contention.
+	  Uses the cgroup v2 cpu.uclamp.min mechanism, never raises maximum
+	  frequencies and never overrides Platform/PowerHAL values.
+
+config LIPTON_APP_CONTINUITY
+	bool "Lipton App Continuity (adaptive memory.low protection)"
+	default y
+	help
+	  Applies a bounded memory.low protection to active application
+	  cgroups, weakens it under memory pressure and restores the
+	  platform value when disabled.  Does not pin pages or alter OOM.
+
+config LIPTON_PREDICTIVE_LAUNCH
+	bool "Lipton Predictive Launch (userspace agent coordination)"
+	default y
+	help
+	  Provides a versioned kernel coordination interface and prefetch
+	  budget for the privileged userspace Launch agent.  File profiles
+	  and package identity stay in userspace, never in the kernel.
+
+config LIPTON_SUSTAIN
+	bool "Lipton Sustain Engine (thermal-aware stock frequency budget)"
+	default y
+	help
+	  Adds a reversible cpufreq QoS maximum-frequency request when
+	  CPU/GPU thermal zones approach their own passive/hot/critical
+	  trips for a sustained period.  Existing thermal cooling and
+	  platform limits always remain in force; voltages and OPPs are
+	  never modified.
+
+config LIPTON_STORAGE_SHIELD
+	bool "Lipton Storage Shield (background write throttling)"
+	default y
+	help
+	  Temporarily tightens the cgroup v2 write bandwidth limit of the
+	  background cgroup on a user-selected block device while
+	  interactive I/O pressure is present.  Uses blk-throttle's native
+	  io.max path and restores the previous configuration afterwards.
+
+config LIPTON_USB_IMAGEDRIVE
+	bool "Lipton USB ImageDrive capability"
+	default y
+	help
+	  Exposes compiled USB Mass Storage Gadget capability to
+	  LiptonManager.  Image selection, validation and ConfigFS gadget
+	  lifecycle are handled by the restricted userspace helper.
+
+config LIPTON_PANIC
+	bool "Lipton Panic Engine kernel coordination node"
+	default y
+	help
+	  Exposes a minimal fixed-enum coordination interface under
+	  /sys/kernel/lipton/panic/ for the userspace Lipton Panic Engine.
+	  No shell strings, keys or destructive operations are implemented
+	  in kernel space.
+
+endif # LIPTON_PUBLIC
