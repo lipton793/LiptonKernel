@@ -1,3 +1,12 @@
+config LIPTON_DYNAMIC_KMI
+	bool "Lipton Dynamic KMI loader, compatibility shims and telemetry"
+	depends on MODULES && MODVERSIONS
+	default y
+	help
+	  Enables BTF-guarded adaptive module version verification, non-invasive
+	  binary compatibility shims for custom/test ROM DLKM sets, and live
+	  module ABI diagnostics under /sys/kernel/lipton/kmi/.
+
 config LIPTON_PUBLIC
 	bool "LiptonKernel public feature suite"
 	depends on ARM64 && PSI && CGROUPS && MEMCG && CGROUP_SCHED && \

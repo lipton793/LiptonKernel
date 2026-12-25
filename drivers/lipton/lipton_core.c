@@ -1,3 +1,4 @@
+#include <linux/lipton_kmi.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * LiptonKernel public edition - policy coordination core.
@@ -695,6 +696,7 @@ static int __init lipton_core_init(void)
 	ret = sysfs_create_group(lipton_root, &lipton_root_group);
 	if (ret)
 		goto err_root;
+	lipton_kmi_sysfs_init(lipton_root);
 
 #ifdef CONFIG_LIPTON_USB_IMAGEDRIVE
 	{

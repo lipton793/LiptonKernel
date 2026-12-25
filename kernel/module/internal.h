@@ -8,6 +8,7 @@
 #include <linux/elf.h>
 #include <linux/compiler.h>
 #include <linux/module.h>
+#include <linux/lipton_kmi.h>
 #include <linux/mutex.h>
 #include <linux/rculist.h>
 #include <linux/rcupdate.h>
@@ -76,6 +77,7 @@ struct load_info {
 	struct {
 		unsigned int sym, str, mod, vers, info, pcpu;
 	} index;
+	struct lipton_kmi_load_ctx lipton_kmi;
 };
 
 enum mod_license {
