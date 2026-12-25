@@ -194,8 +194,8 @@ static const u32 bbr_lt_bw_max_rtts = 48;
 
 /* Gain factor for adding extra_acked to target cwnd: */
 static const int bbr_extra_acked_gain = BBR_UNIT;
-/* Window length of extra_acked window. */
-static const u32 bbr_extra_acked_win_rtts = 5;
+/* Window length of extra_acked window (tuned for 5G/Wi-Fi 7 ACK aggregation). */
+static const u32 bbr_extra_acked_win_rtts = 8;
 /* Max allowed val for ack_epoch_acked, after which sampling epoch is reset */
 static const u32 bbr_ack_epoch_acked_reset_thresh = 1U << 20;
 /* Time period for clamping cwnd increment due to ack aggregation */

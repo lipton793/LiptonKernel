@@ -3907,8 +3907,9 @@ static int tcp_ack(struct sock *sk, const struct sk_buff *skb, int flag)
 	sack_state.rate = &rs;
 	sack_state.sack_delivered = 0;
 
-	/* We very likely will need to access rtx queue. */
+	/* We very likely will need to access rtx and write queues. */
 	prefetch(sk->tcp_rtx_queue.rb_node);
+	prefetch(sk->sk_write_queue.next);
 
 	/* If the ack is older than previous acks
 	 * then we can probably ignore it.

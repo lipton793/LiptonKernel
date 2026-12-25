@@ -110,7 +110,9 @@ static int gc_thread_func(void *data)
 			goto next;
 		}
 
-		if (!is_idle(sbi, GC_TIME)) {
+		if (!is_idle(sbi, GC_TIME) ||
+		    get_pages(sbi, F2FS_WB_CP_DATA) ||
+		    get_pages(sbi, F2FS_WB_DATA)) {
 			increase_sleep_time(gc_th, &wait_ms);
 			f2fs_up_write_trace(&sbi->gc_lock, &gc_control.lc);
 			stat_io_skip_bggc_count(sbi);

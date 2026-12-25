@@ -750,6 +750,8 @@ static void psi_group_change(struct psi_group *group, int cpu,
 	u64 now;
 
 	lockdep_assert_rq_held(cpu_rq(cpu));
+	if (unlikely(!clear && !set && !wake_clock))
+		return;
 	groupc = per_cpu_ptr(group->pcpu, cpu);
 
 	/*

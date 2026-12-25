@@ -524,7 +524,8 @@ static bool rcu_nocb_try_bypass(struct rcu_data *rdp, struct rcu_head *rhp,
 	// 2. Both of these conditions are met:
 	//    a. The bypass list previously had only lazy CBs, and:
 	//    b. The new CB is non-lazy.
-	if (ncbs && (!bypass_is_lazy || lazy)) {
+	if ((ncbs && (!bypass_is_lazy || lazy)) ||
+	    (lazy && rdp->nocb_gp_rdp && !READ_ONCE(rdp->nocb_gp_rdp->nocb_gp_sleep))) {
 		local_irq_restore(flags);
 	} else {
 		// No-CBs GP kthread might be indefinitely asleep, if so, wake.

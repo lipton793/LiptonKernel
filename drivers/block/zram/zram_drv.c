@@ -224,10 +224,11 @@ static bool page_same_filled(void *ptr, unsigned long *element)
 	page = (unsigned long *)ptr;
 	val = page[0];
 
-	if (val != page[last_pos])
+	/* Linux 6.12 fast mismatch rejection across head, midpoint, and tail */
+	if (val != page[last_pos] || val != page[last_pos >> 1] || val != page[1])
 		return false;
 
-	for (pos = 1; pos < last_pos; pos++) {
+	for (pos = 2; pos < last_pos; pos++) {
 		if (val != page[pos])
 			return false;
 	}

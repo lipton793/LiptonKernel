@@ -3766,6 +3766,8 @@ static inline void *mtree_lookup_walk(struct ma_state *mas)
 		node = mte_to_node(next);
 		type = mte_node_type(next);
 		pivots = ma_pivots(node, type);
+		slots = ma_slots(node, type);
+		prefetch(slots);
 		end = ma_data_end(node, type, pivots, max);
 		if (unlikely(ma_dead_node(node)))
 			goto dead_node;
@@ -3775,8 +3777,6 @@ static inline void *mtree_lookup_walk(struct ma_state *mas)
 				break;
 			}
 		} while (++offset < end);
-
-		slots = ma_slots(node, type);
 		next = mt_slot(mas->tree, slots, offset);
 		if (unlikely(ma_dead_node(node)))
 			goto dead_node;
