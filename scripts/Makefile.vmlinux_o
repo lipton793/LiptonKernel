@@ -46,7 +46,7 @@ objtool-args = $(vmlinux-objtool-args-y) --link
 
 quiet_cmd_ld_vmlinux.o = LD      $@
       cmd_ld_vmlinux.o = \
-	$(LD) ${KBUILD_LDFLAGS} -r -o $@ \
+	$(LD) ${KBUILD_LDFLAGS} $(if $(CONFIG_LTO_CLANG_THIN),--thinlto-cache-dir=.thinlto-cache) -r -o $@ \
 	$(addprefix -T , $(initcalls-lds)) \
 	--whole-archive vmlinux.a --no-whole-archive \
 	--start-group $(KBUILD_VMLINUX_LIBS) --end-group \
