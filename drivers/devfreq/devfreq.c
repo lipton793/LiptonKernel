@@ -449,6 +449,10 @@ int devfreq_update_target(struct devfreq *devfreq, unsigned long freq)
 		flags |= DEVFREQ_FLAG_LEAST_UPPER_BOUND; /* Use LUB */
 	}
 
+	if (!devfreq->profile->get_cur_freq && freq == devfreq->previous_freq &&
+	    likely(freq != 0))
+		return 0;
+
 	return devfreq_set_target(devfreq, freq, flags);
 }
 EXPORT_SYMBOL(devfreq_update_target);
@@ -1316,7 +1320,8 @@ int devfreq_add_governor(struct devfreq_governor *governor)
 		int ret = 0;
 		struct device *dev = devfreq->dev.parent;
 
-		if (!strncmp(devfreq->governor->name, governor->name,
+		if (devfreq->governor &&
+		    !strncmp(devfreq->governor->name, governor->name,
 			     DEVFREQ_NAME_LEN)) {
 			/* The following should never occur */
 			if (devfreq->governor) {
