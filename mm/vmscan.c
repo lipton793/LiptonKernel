@@ -5395,6 +5395,14 @@ static bool should_run_aging(struct lruvec *lruvec, unsigned long max_seq,
 		return false;
 
 	/*
+	 * Linux 6.12 MGLRU lazy-aging refinement: under light reclaim pressure,
+	 * avoid redundant page-table aging walks while the oldest generation still
+	 * holds at least an average share of cold reclaimable folios.
+	 */
+	if (sc->priority >= DEF_PRIORITY - 1 && old * (MIN_NR_GENS + 1) >= total)
+		return false;
+
+	/*
 	 * It's also ideal to spread pages out evenly, i.e., 1/(MIN_NR_GENS+1)
 	 * of the total number of pages for each generation. A reasonable range
 	 * for this average portion is [1/MIN_NR_GENS, 1/(MIN_NR_GENS+2)]. The
