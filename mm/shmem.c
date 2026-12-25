@@ -248,11 +248,13 @@ bool shmem_file(struct file *file)
 {
 	return file && file_inode(file)->i_fop == &shmem_file_operations;
 }
+EXPORT_SYMBOL(shmem_file);
 
 bool vma_is_shmem(struct vm_area_struct *vma)
 {
 	return vma->vm_ops == &shmem_vm_ops;
 }
+EXPORT_SYMBOL(vma_is_shmem);
 
 static LIST_HEAD(shmem_swaplist);
 static DEFINE_MUTEX(shmem_swaplist_mutex);
