@@ -83,6 +83,10 @@ static struct page *dmabuf_page_pool_remove(struct dmabuf_page_pool *pool, int i
 {
 	struct page *page;
 
+	/* Avoid spinning on empty POOL_HIGHPAGE on 64-bit ARM64 */
+	if (!READ_ONCE(pool->count[index]))
+		return NULL;
+
 	spin_lock(&pool->lock);
 	page = list_first_entry_or_null(&pool->items[index], struct page, lru);
 	if (page) {

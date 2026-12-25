@@ -464,6 +464,10 @@ static int cpufreq_set_cur_state(struct thermal_cooling_device *cdev,
 		return 0;
 
 	frequency = get_state_freq(cpufreq_cdev, state);
+	if (cpufreq_cdev->qos_req.pnode.prio == frequency) {
+		cpufreq_cdev->cpufreq_state = state;
+		return 0;
+	}
 
 	ret = freq_qos_update_request(&cpufreq_cdev->qos_req, frequency);
 	if (ret >= 0) {

@@ -573,6 +573,30 @@ mode_valid(struct drm_atomic_state *state)
 	return 0;
 }
 
+static int drm_atomic_check_valid_clones(struct drm_atomic_state *state,
+					 struct drm_crtc *crtc)
+{
+	struct drm_encoder *drm_enc;
+	struct drm_crtc_state *crtc_state = drm_atomic_get_new_crtc_state(state,
+									  crtc);
+
+	drm_for_each_encoder_mask(drm_enc, crtc->dev, crtc_state->encoder_mask) {
+		if (!drm_enc->possible_clones) {
+			DRM_DEBUG("enc%d possible_clones is 0\n", drm_enc->base.id);
+			continue;
+		}
+
+		if ((crtc_state->encoder_mask & drm_enc->possible_clones) !=
+		    crtc_state->encoder_mask) {
+			DRM_DEBUG("crtc%d failed valid clone check for mask 0x%x\n",
+				  crtc->base.id, crtc_state->encoder_mask);
+			return -EINVAL;
+		}
+	}
+
+	return 0;
+}
+
 /**
  * drm_atomic_helper_check_modeset - validate state object for modeset changes
  * @dev: DRM device
@@ -742,6 +766,10 @@ drm_atomic_helper_check_modeset(struct drm_device *dev,
 			return ret;
 
 		ret = drm_atomic_add_affected_planes(state, crtc);
+		if (ret != 0)
+			return ret;
+
+		ret = drm_atomic_check_valid_clones(state, crtc);
 		if (ret != 0)
 			return ret;
 	}
@@ -2037,9 +2065,30 @@ int drm_atomic_helper_commit(struct drm_device *dev,
 	 */
 
 	drm_atomic_state_get(state);
-	if (nonblock)
-		queue_work(system_unbound_wq, &state->commit_work);
-	else
+	if (nonblock) {
+		static struct workqueue_struct *drm_highpri_unbound_wq;
+
+		if (unlikely(!READ_ONCE(drm_highpri_unbound_wq))) {
+			static DEFINE_SPINLOCK(wq_init_lock);
+			static bool wq_tried;
+			if (!READ_ONCE(wq_tried)) {
+				struct workqueue_struct *wq;
+				wq = alloc_workqueue("drm_commit_hp",
+						     WQ_UNBOUND | WQ_HIGHPRI, 0);
+				spin_lock(&wq_init_lock);
+				if (!drm_highpri_unbound_wq && wq) {
+					WRITE_ONCE(drm_highpri_unbound_wq, wq);
+					wq = NULL;
+				}
+				WRITE_ONCE(wq_tried, true);
+				spin_unlock(&wq_init_lock);
+				if (wq)
+					destroy_workqueue(wq);
+			}
+		}
+		queue_work(READ_ONCE(drm_highpri_unbound_wq) ?: system_unbound_wq,
+			   &state->commit_work);
+	} else
 		commit_tail(state);
 
 	return 0;

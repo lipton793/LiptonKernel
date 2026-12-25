@@ -656,8 +656,8 @@ static dma_addr_t iommu_dma_alloc_iova(struct iommu_domain *domain,
 	if (domain->geometry.force_aperture)
 		dma_limit = min(dma_limit, (u64)domain->geometry.aperture_end);
 
-	/* Try to get PCI devices a SAC address */
-	if (dma_limit > DMA_BIT_MASK(32) && !iommu_dma_forcedac && dev_is_pci(dev))
+	/* Fast-skip 32-bit SAC lookup for non-PCI SoC platform masters (KGSL/SDE/UFS) */
+	if (unlikely(dev_is_pci(dev)) && dma_limit > DMA_BIT_MASK(32) && !iommu_dma_forcedac)
 		iova = alloc_iova_fast(iovad, iova_len,
 				       DMA_BIT_MASK(32) >> shift, false);
 
