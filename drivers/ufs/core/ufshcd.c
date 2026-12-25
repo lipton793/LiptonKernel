@@ -1981,7 +1981,8 @@ static void __ufshcd_release(struct ufs_hba *hba)
 	    hba->ufshcd_state != UFSHCD_STATE_OPERATIONAL ||
 	    hba->outstanding_tasks || !hba->clk_gating.is_initialized ||
 	    hba->active_uic_cmd || hba->uic_async_done ||
-	    hba->clk_gating.state == CLKS_OFF)
+	    hba->clk_gating.state == CLKS_OFF ||
+	    hba->clk_gating.state == REQ_CLKS_OFF)
 		return;
 
 	hba->clk_gating.state = REQ_CLKS_OFF;
@@ -1994,6 +1995,9 @@ static void __ufshcd_release(struct ufs_hba *hba)
 void ufshcd_release(struct ufs_hba *hba)
 {
 	unsigned long flags;
+
+	if (!ufshcd_is_clkgating_allowed(hba))
+		return;
 
 	spin_lock_irqsave(hba->host->host_lock, flags);
 	__ufshcd_release(hba);

@@ -639,6 +639,21 @@ int icc_set_bw(struct icc_path *path, u32 avg_bw, u32 peak_bw)
 
 	old_avg = path->reqs[0].avg_bw;
 	old_peak = path->reqs[0].peak_bw;
+	if (old_avg == avg_bw && old_peak == peak_bw) {
+		bool unchanged = true;
+
+		for (i = 1; i < path->num_nodes; i++) {
+			if (path->reqs[i].avg_bw != avg_bw ||
+			    path->reqs[i].peak_bw != peak_bw) {
+				unchanged = false;
+				break;
+			}
+		}
+		if (likely(unchanged)) {
+			mutex_unlock(&icc_lock);
+			return 0;
+		}
+	}
 
 	for (i = 0; i < path->num_nodes; i++) {
 		node = path->reqs[i].node;

@@ -642,6 +642,7 @@ static size_t __arm_lpae_unmap(struct arm_lpae_io_pgtable *data,
 
 	unmap_idx_start = ARM_LPAE_LVL_IDX(iova, lvl, data);
 	ptep += unmap_idx_start;
+	prefetchw(ptep + 8);
 	pte = READ_ONCE(*ptep);
 	if (WARN_ON(!pte))
 		return 0;
