@@ -243,6 +243,10 @@ source "drivers/hte/Kconfig"
 
 source "drivers/kprofiles/Kconfig"
 
+config KSU_WILD_HOOK
+	bool "Isolated manual VFS/reboot hooks for WildKSU built-in mode"
+	default n
+
 source "drivers/kernelsu/Kconfig"
 
 source "drivers/lipton/Kconfig"
