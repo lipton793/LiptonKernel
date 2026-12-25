@@ -102,6 +102,13 @@ int pm_qos_update_target(struct pm_qos_constraints *c, struct plist_node *node,
 	int prev_value, curr_value, new_value;
 	unsigned long flags;
 
+	if (action == PM_QOS_UPDATE_REQ) {
+		int target = (value == PM_QOS_DEFAULT_VALUE) ?
+			     c->default_value : value;
+		if (READ_ONCE(node->prio) == target)
+			return 0;
+	}
+
 	spin_lock_irqsave(&pm_qos_lock, flags);
 
 	prev_value = pm_qos_get_value(c);

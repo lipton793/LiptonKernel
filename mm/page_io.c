@@ -490,9 +490,10 @@ int swap_readpage(struct page *page, bool synchronous,
 		goto out;
 	}
 
-	if (sis->flags & SWP_SYNCHRONOUS_IO) {
+	if (likely(sis->flags & SWP_SYNCHRONOUS_IO)) {
+		prefetchw(page_address(page));
 		ret = bdev_read_page(sis->bdev, swap_page_sector(page), page);
-		if (!ret) {
+		if (likely(!ret)) {
 			count_vm_event(PSWPIN);
 			goto out;
 		}

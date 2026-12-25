@@ -194,6 +194,7 @@ struct teo_cpu {
 	s64 sleep_length_ns;
 	struct teo_bin state_bins[CPUIDLE_STATE_MAX];
 	unsigned int total;
+	unsigned int tick_intercepts;
 	int next_recent_idx;
 	int recent_idx[NR_RECENT];
 	unsigned long util_threshold;
@@ -284,6 +285,7 @@ static void teo_update(struct cpuidle_driver *drv, struct cpuidle_device *dev)
 	}
 
 	cpu_data->total = 0;
+	teo_decay(&cpu_data->tick_intercepts);
 
 	/*
 	 * Decay the "hits" and "intercepts" metrics for all of the bins and
@@ -326,6 +328,8 @@ static void teo_update(struct cpuidle_driver *drv, struct cpuidle_device *dev)
 		cpu_data->state_bins[idx_duration].intercepts += PULSE;
 		cpu_data->state_bins[idx_duration].recent++;
 		cpu_data->recent_idx[i] = idx_duration;
+		if (measured_ns < TICK_NSEC)
+			cpu_data->tick_intercepts += PULSE;
 	}
 
 	cpu_data->total += PULSE;
@@ -604,7 +608,10 @@ end:
 	 * expected idle duration is shorter than the tick period length.
 	 */
 	if (((drv->states[idx].flags & CPUIDLE_FLAG_POLLING) ||
-	    duration_ns < TICK_NSEC) && !tick_nohz_tick_stopped()) {
+	    duration_ns < TICK_NSEC ||
+	    (drv->states[idx].target_residency_ns < TICK_NSEC &&
+	     3 * cpu_data->tick_intercepts >= 2 * cpu_data->total)) &&
+	    !tick_nohz_tick_stopped()) {
 		*stop_tick = false;
 
 		/*

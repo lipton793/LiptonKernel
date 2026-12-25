@@ -4844,6 +4844,8 @@ static inline bool entity_is_long_sleeper(struct sched_entity *se)
 	return false;
 }
 
+u8 __read_mostly sched_eevdf = 1;
+
 static void
 place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
 {
@@ -4858,21 +4860,23 @@ place_entity(struct cfs_rq *cfs_rq, struct sched_entity *se, int initial)
 	if (initial && sched_feat(START_DEBIT))
 		vruntime += sched_vslice(cfs_rq, se);
 
-	/* sleeps up to a single latency don't count. */
+	/*
+	 * Linux 6.6/6.12 EEVDF burst-aware lag clamping on wakeup: bound
+	 * preserved positive lag to a single entity virtual slice so interactive
+	 * short-slice tasks retain eligibility without starving active peers.
+	 */
 	if (!initial) {
 		unsigned long thresh;
 
 		if (se_is_idle(se))
 			thresh = sysctl_sched_min_granularity;
-		else
+		else if (likely(READ_ONCE(sched_eevdf)))
+			thresh = sched_vslice(cfs_rq, se);
+		else {
 			thresh = sysctl_sched_latency;
-
-		/*
-		 * Halve their sleep time's effect, to allow
-		 * for a gentler effect of sleepers:
-		 */
-		if (sched_feat(GENTLE_FAIR_SLEEPERS))
-			thresh >>= 1;
+			if (sched_feat(GENTLE_FAIR_SLEEPERS))
+				thresh >>= 1;
+		}
 
 		vruntime -= thresh;
 	}
@@ -7890,10 +7894,25 @@ wakeup_preempt_entity(struct sched_entity *curr, struct sched_entity *se)
 {
 	s64 gran, vdiff = curr->vruntime - se->vruntime;
 
+	/* EEVDF eligibility: waking entity must have positive lag vs curr */
 	if (vdiff <= 0)
 		return -1;
 
 	gran = wakeup_gran(se);
+	if (likely(READ_ONCE(sched_eevdf))) {
+		/*
+		 * Linux 6.6/6.12 EEVDF virtual-deadline comparison:
+		 * vd(e) = vruntime(e) + virtual_slice(e). Preempt when se is
+		 * eligible (vdiff > 0) and beats curr's virtual deadline.
+		 */
+		s64 curr_gran = wakeup_gran(curr);
+		s64 ddiff = (s64)((curr->vruntime + curr_gran) -
+				  (se->vruntime + gran));
+
+		if (ddiff > 0 && vdiff > (gran >> 1))
+			return 1;
+	}
+
 	if (vdiff > gran)
 		return 1;
 

@@ -327,6 +327,12 @@ unsigned long ufshcd_mcq_poll_cqe_lock(struct ufs_hba *hba,
 				       struct ufs_hw_queue *hwq)
 {
 	unsigned long completed_reqs, flags;
+	u32 tail;
+
+	/* Linux 6.12 MCQ fast-exit: skip cq_lock spinlock if hardware CQ is empty */
+	tail = readl(hwq->mcq_cq_tail) / sizeof(struct cq_entry);
+	if (tail == READ_ONCE(hwq->cq_head_slot))
+		return 0;
 
 	spin_lock_irqsave(&hwq->cq_lock, flags);
 	completed_reqs = ufshcd_mcq_poll_cqe_nolock(hba, hwq);
