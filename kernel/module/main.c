@@ -2933,6 +2933,8 @@ static int load_module(struct load_info *info, const char __user *uargs,
 			goto sysfs_cleanup;
 	}
 
+	lipton_kmi_finish_module(mod->name, &info->lipton_kmi, 0);
+
 	/* Get rid of temporary copy. */
 	free_copy(info, flags);
 
@@ -2982,6 +2984,8 @@ static int load_module(struct load_info *info, const char __user *uargs,
 
 	module_deallocate(mod, info);
  free_copy:
+	lipton_kmi_finish_module(info->name ? info->name : "(unformed)",
+				 &info->lipton_kmi, err);
 	free_copy(info, flags);
 	return err;
 }

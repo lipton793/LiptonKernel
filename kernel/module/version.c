@@ -5,6 +5,7 @@
  * Copyright (C) 2008 Rusty Russell
  */
 
+#include <linux/lipton_kmi.h>
 #include <linux/module.h>
 #include <linux/string.h>
 #include <linux/printk.h>
@@ -19,6 +20,9 @@ int check_version(const struct load_info *info,
 	unsigned int versindex = info->index.vers;
 	unsigned int i, num_versions;
 	struct modversion_info *versions;
+	struct lipton_kmi_load_ctx *kctx =
+		&((struct load_info *)info)->lipton_kmi;
+	bool is_modlayout;
 
 	/* Exporting module didn't supply crcs?  OK, we're already tainted. */
 	if (!crc)
@@ -28,6 +32,7 @@ int check_version(const struct load_info *info,
 	if (versindex == 0)
 		return try_to_force_load(mod, symname) == 0;
 
+	is_modlayout = (strcmp(symname, "module_layout") == 0);
 	versions = (void *)sechdrs[versindex].sh_addr;
 	num_versions = sechdrs[versindex].sh_size
 		/ sizeof(struct modversion_info);
@@ -39,7 +44,15 @@ int check_version(const struct load_info *info,
 			continue;
 
 		crcval = *crc;
-		if (versions[i].crc == crcval)
+		if ((u32)versions[i].crc == crcval) {
+			if (!is_modlayout)
+				lipton_kmi_note_exact(kctx);
+			return 1;
+		}
+		if (lipton_kmi_on_mismatch(kctx,
+					   info->name ? info->name : mod->name,
+					   symname, (u32)versions[i].crc,
+					   crcval, is_modlayout))
 			return 1;
 		pr_debug("Found checksum %X vs module %lX\n",
 			 crcval, versions[i].crc);
