@@ -382,7 +382,7 @@ static void lfb_panic_dump(struct kmsg_dumper *dumper, enum kmsg_dump_reason rea
 	lfb_clear_full(COL_PANIC_BG);
 	cur_fg = COL_RED;
 	lfb_puts_raw("====================================================================\n");
-	lfb_puts_raw("  LiptonKernel Gyokuro v1.1 6.1.196 | PANIC\n");
+	lfb_puts_raw("  LiptonKernel 1.3-Kukicha 6.1.196 | PANIC\n");
 	lfb_puts_raw("====================================================================\n\n");
 	cur_fg = COL_FG;
 
@@ -440,7 +440,7 @@ static void __maybe_unused lfb_boot_log(void)
 		}
 	lfb_clear_full(COL_BG);
 	cur_fg = COL_CYAN;
-	lfb_puts_raw("Gyokuro v1.1 6.1.196 | early kernel log | before Android init\n\n");
+	lfb_puts_raw("1.3-Kukicha 6.1.196 | early kernel log | before Android init\n\n");
 	cur_fg = COL_FG;
 	for (i = start; i < n && cur_row < 67; i++) {
 		unsigned char c = tail[i];
@@ -633,7 +633,7 @@ static int __init lipton_rescue_fb_init(void)
 	}
 
 	if (!lfb_size)
-		pr_warn("Gyokuro: no validated peridot splash; console disabled\n");
+		pr_warn("Kukicha: no validated peridot splash; console disabled\n");
 	kmsg_dump_register(&lfb_dumper);
 	pr_info("lipton_rescue_fb: splash @ %pa, spmi core=%pa obs=%pa ee=%u\n",
 		&lfb_phys, &spmi_core_phys, &spmi_obs_phys, spmi_ee);
@@ -653,7 +653,7 @@ static int __init keemun_boot_checkpoint(void)
 			lfb_is_wb = true;
 			dirty_y0 = LFB_H;
 			dirty_y1 = 0;
-			pr_info("Gyokuro: late init, waiting for Rescue Stage 1\n");
+			pr_info("Kukicha: late init, waiting for Rescue Stage 1\n");
 			do { } while (0); /* lfb_boot_log disabled */
 			memunmap(lfb_base);
 			lfb_base = NULL;
