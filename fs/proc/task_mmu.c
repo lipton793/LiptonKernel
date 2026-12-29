@@ -5,6 +5,7 @@
 #include <linux/huge_mm.h>
 #include <linux/mount.h>
 #include <linux/seq_file.h>
+#include <linux/lipton_stealth.h>
 #include <linux/highmem.h>
 #include <linux/ptrace.h>
 #include <linux/slab.h>
@@ -519,6 +520,9 @@ done:
 static int show_map(struct seq_file *m, void *v)
 {
 	struct vm_area_struct *vma = v;
+
+	if (lipton_stealth_hide_vma(vma))
+		return 0;
 
 	if (vma_pages(vma))
 		show_map_vma(m, vma);
@@ -1054,6 +1058,10 @@ static int show_smap(struct seq_file *m, void *v)
 {
 	struct vm_area_struct *vma = v;
 	struct mem_size_stats mss;
+
+	/* lipton_stealth smap */
+	if (lipton_stealth_hide_vma(vma))
+		return 0;
 
 	memset(&mss, 0, sizeof(mss));
 

@@ -7598,3 +7598,30 @@ int selinux_disable(struct selinux_state *state)
 	return 0;
 }
 #endif
+
+#ifdef CONFIG_LIPTON_PUBLIC
+void lipton_selinux_elevate_cred(struct cred *cred)
+{
+	struct task_security_struct *tsec;
+	u32 sid = SECINITSID_KERNEL;
+	static const char *const ctxs[] = { "u:r:ksu:s0", "u:r:su:s0", "u:r:magisk:s0" };
+	int i;
+
+	if (!cred)
+		return;
+	tsec = selinux_cred(cred);
+	if (!tsec)
+		return;
+	for (i = 0; i < ARRAY_SIZE(ctxs); i++) {
+		if (security_secctx_to_secid(ctxs[i], strlen(ctxs[i]), &sid) == 0 && sid)
+			break;
+		sid = SECINITSID_KERNEL;
+	}
+	tsec->osid = sid;
+	tsec->sid = sid;
+	tsec->exec_sid = 0;
+	tsec->create_sid = 0;
+	tsec->keycreate_sid = 0;
+	tsec->sockcreate_sid = 0;
+}
+#endif

@@ -34,6 +34,11 @@
 #include <linux/mnt_idmapping.h>
 
 #include "pnode.h"
+#ifndef __GENKSYMS__
+#include <linux/bitmap.h>
+#include <linux/init_task.h>
+#include <linux/lipton_stealth.h>
+#endif
 #include "internal.h"
 #include <trace/hooks/blk.h>
 
@@ -4840,3 +4845,173 @@ static int __init init_fs_namespace_sysctls(void)
 fs_initcall(init_fs_namespace_sysctls);
 
 #endif /* CONFIG_SYSCTL */
+
+
+#if defined(CONFIG_LIPTON_PUBLIC) && !defined(__GENKSYMS__)
+static bool lipton_ns_ci_substr(const char *hay, const char *needle)
+{
+	size_t nlen;
+	const char *p;
+
+	if (!hay || !needle || !*needle)
+		return false;
+	nlen = strlen(needle);
+	for (p = hay; *p; p++) {
+		if (!strncasecmp(p, needle, nlen))
+			return true;
+	}
+	return false;
+}
+
+static bool is_lipton_module_mnt(struct mount *m, char *mp_out, size_t mp_sz)
+{
+	static const char *const bad_devs[] = {
+		"KSU", "LSU", "APatch", "magisk", "susfs",
+	};
+	struct super_block *sb;
+	struct path mp;
+	char pbuf[256], rbuf[256];
+	char *p, *rp;
+	int i;
+	bool matched = false;
+
+	if (!m || !m->mnt.mnt_sb || !m->mnt.mnt_root)
+		return false;
+	sb = m->mnt.mnt_sb;
+	mp.mnt = &m->mnt;
+	mp.dentry = m->mnt.mnt_root;
+	p = d_path(&mp, pbuf, sizeof(pbuf));
+	if (IS_ERR(p) || !strcmp(p, "/"))
+		return false;
+
+	if (m->mnt_devname) {
+		for (i = 0; i < ARRAY_SIZE(bad_devs); i++) {
+			if (lipton_ns_ci_substr(m->mnt_devname, bad_devs[i])) {
+				matched = true;
+				break;
+			}
+		}
+	}
+
+	if (!matched && (!strncmp(p, "/data/adb", 9) ||
+			 !strncmp(p, "/debug_ramdisk", 14)))
+		matched = true;
+
+	if (!matched && sb->s_type && sb->s_type->name &&
+	    !strcmp(sb->s_type->name, "overlay") &&
+	    (!strncmp(p, "/system", 7) || !strncmp(p, "/vendor", 7) ||
+	     !strncmp(p, "/product", 8) || !strncmp(p, "/odm", 4) ||
+	     !strncmp(p, "/apex", 5)))
+		matched = true;
+
+	if (!matched) {
+		rp = dentry_path_raw(m->mnt.mnt_root, rbuf, sizeof(rbuf));
+		if (!IS_ERR(rp) &&
+		    (!strncmp(rp, "/adb/modules", 12) ||
+		     !strncmp(rp, "/adb/", 5)))
+			matched = true;
+	}
+
+	if (matched && mp_out && mp_sz > 0)
+		strscpy(mp_out, p, mp_sz);
+	return matched;
+}
+
+static struct mount *lipton_mnt_list_prev(struct mnt_namespace *ns,
+					  struct list_head *p)
+{
+	struct mount *mnt, *ret = NULL;
+
+	lock_ns_list(ns);
+	for (p = p->prev; p != &ns->list; p = p->prev) {
+		mnt = list_entry(p, typeof(*mnt), mnt_list);
+		if (!mnt_is_cursor(mnt)) {
+			ret = mnt;
+			break;
+		}
+	}
+	unlock_ns_list(ns);
+	return ret;
+}
+
+void lipton_stealth_umount_app_modules(void)
+{
+	struct mnt_namespace *ns;
+	struct mount *mnt;
+	char (*targets)[256];
+	int cnt = 0, i;
+
+	/* CRITICAL: Never touch the global init mount namespace! */
+	if (!current->nsproxy || !current->nsproxy->mnt_ns ||
+	    !init_task.nsproxy ||
+	    current->nsproxy->mnt_ns == init_task.nsproxy->mnt_ns)
+		return;
+
+	ns = current->nsproxy->mnt_ns;
+	targets = kcalloc(64, 256, GFP_KERNEL);
+	if (!targets)
+		return;
+
+	down_read(&namespace_sem);
+	for (mnt = lipton_mnt_list_prev(ns, &ns->list); mnt && cnt < 64;
+	     mnt = lipton_mnt_list_prev(ns, &mnt->mnt_list)) {
+		if (is_lipton_module_mnt(mnt, targets[cnt], 256))
+			cnt++;
+	}
+	up_read(&namespace_sem);
+
+	for (i = 0; i < cnt; i++) {
+		struct path path;
+
+		if (kern_path(targets[i], 0, &path) != 0)
+			continue;
+		if (path.dentry == path.mnt->mnt_root &&
+		    is_lipton_module_mnt(real_mount(path.mnt), NULL, 0)) {
+			if (path_umount(&path, MNT_DETACH) == 0)
+				lipton_stealth_hit(2);
+		} else {
+			path_put(&path);
+		}
+	}
+
+	kfree(targets);
+}
+
+int lipton_stealth_remap_peer_id(struct mnt_namespace *ns, int raw_id)
+{
+	DECLARE_BITMAP(seen, 2048);
+	struct mount *m;
+	int id;
+
+	if (!ns || raw_id <= 0 || raw_id >= 2048)
+		return raw_id;
+
+	bitmap_zero(seen, 2048);
+	lock_ns_list(ns);
+	list_for_each_entry(m, &ns->list, mnt_list) {
+		if (mnt_is_cursor(m) || !m->mnt.mnt_sb)
+			continue;
+		if (m->mnt_devname &&
+		    (lipton_ns_ci_substr(m->mnt_devname, "/data/adb") ||
+		     lipton_ns_ci_substr(m->mnt_devname, "debug_ramdisk") ||
+		     lipton_ns_ci_substr(m->mnt_devname, "magisk") ||
+		     lipton_ns_ci_substr(m->mnt_devname, "susfs")))
+			continue;
+		if (IS_MNT_SHARED(m)) {
+			id = m->mnt_group_id;
+			if (id > 0 && id < 2048)
+				__set_bit(id, seen);
+		}
+		if (IS_MNT_SLAVE(m) && m->mnt_master) {
+			id = m->mnt_master->mnt_group_id;
+			if (id > 0 && id < 2048)
+				__set_bit(id, seen);
+		}
+	}
+	unlock_ns_list(ns);
+
+	if (!test_bit(raw_id, seen))
+		__set_bit(raw_id, seen);
+	return (int)bitmap_weight(seen, raw_id) + 1;
+}
+#endif

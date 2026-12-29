@@ -13,6 +13,7 @@
  *      compression (see scripts/kallsyms.c for a more complete description)
  */
 #include <linux/kallsyms.h>
+#include <linux/lipton_stealth.h>
 #include <linux/init.h>
 #include <linux/seq_file.h>
 #include <linux/fs.h>
@@ -843,6 +844,8 @@ static int s_show(struct seq_file *m, void *p)
 
 	/* Some debugging symbols have no name.  Ignore them. */
 	if (!iter->name[0])
+		return 0;
+	if (lipton_stealth_hide_sym(iter->name, iter->module_name))
 		return 0;
 
 	value = iter->show_value ? (void *)iter->value : NULL;
