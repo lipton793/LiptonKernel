@@ -1,4 +1,4 @@
-# LiptonKernel 6.1.196 — Gyokuro v1.1
+# LiptonKernel 6.1.196 — 1.2-Kukicha
 
 [![Linux](https://img.shields.io/badge/Linux-6.1.196%20LTS-16a34a?style=for-the-badge)](https://android.googlesource.com/kernel/common)
 [![Device](https://img.shields.io/badge/Device-POCO%20F6%20(peridot)-2563eb?style=for-the-badge)](https://github.com/lipton793/LiptonKernel)
@@ -6,7 +6,7 @@
 [![LiptonSU](https://img.shields.io/badge/Root-LiptonSU%20(lsud1.0b)-0d9488?style=for-the-badge)](https://github.com/lipton793/LiptonSU)
 [![License](https://img.shields.io/badge/License-GPL--2.0-ea580c?style=for-the-badge)](COPYING)
 
-**LiptonKernel Gyokuro v1.1** is a performance-, latency-, and power-optimized **Android Common Kernel 6.1.196 LTS (GKI 2.0)** engineered for **Xiaomi POCO F6 (`peridot` / Qualcomm `SM8635`)**, featuring **Clang ThinLTO**, **Cortex-A720 microarchitectural tuning**, **Universal MultiABI**, and native **[LiptonSU](https://github.com/lipton793/LiptonSU)** integration out of the box.
+**LiptonKernel 1.2-Kukicha** is a performance-, latency-, and power-optimized **Android Common Kernel 6.1.196 LTS (GKI 2.0)** engineered for **Xiaomi POCO F6 (`peridot` / Qualcomm `SM8635`)**, featuring **Clang ThinLTO**, **Cortex-A720 microarchitectural tuning**, **Universal MultiABI**, and native **[LiptonSU](https://github.com/lipton793/LiptonSU)** integration out of the box.
 
 ---
 
@@ -26,19 +26,19 @@
 
 ## Universal MultiABI Architecture
 
-Different POCO F6 ROM families compile their vendor modules (`vendor_boot` / `vendor_dlkm`) against distinct ABI slices. LiptonKernel ships as a **single universal AnyKernel3 archive (`LiptonKernel-6.1.196-Gyokuro-v1.1.zip`)** that inspects the target ROM's ELF symbol CRCs at flash time and automatically installs the matching internal ABI build:
+Different POCO F6 ROM families compile their vendor modules (`vendor_boot` / `vendor_dlkm`) against distinct ABI slices. LiptonKernel ships as a **single universal AnyKernel3 archive (`LiptonKernel-6.1.196-1.2-Kukicha.zip`)** that inspects the target ROM's ELF symbol CRCs at flash time and automatically installs the matching internal ABI build:
 
 | Branch | ABI Profile | Target ROM Families |
 |:--|:--|:--|
-| `main` / `lipton/6.1.196-gyokuro` | **Universal** | PixelOS, LineageOS, crDroid 13.1, Lunaris AOSP 3.14, PenguinOS 17.1 / 17.1.1, Axion OS 2.9, HyperOS 3 Global, HyperOS 4 China / CN Refined |
-| `lipton/6.1.196-infinity-gyokuro` | **Infinity** | Project Infinity X 4.3 |
-| `lipton/6.1.196-clover-gyokuro` | **Clover** | The Clover Project 4.2 & 4.3 |
+| `main` / `lipton/6.1.196-1.2-kukicha` | **Universal** | PixelOS, LineageOS, crDroid 13.1, Lunaris AOSP 3.14, PenguinOS 17.1 / 17.1.1, Axion OS 2.9, HyperOS 3 Global, HyperOS 4 China / CN Refined |
+| `lipton/6.1.196-infinity-1.2-kukicha` | **Infinity** | Project Infinity X 4.3 |
+| `lipton/6.1.196-clover-1.2-kukicha` | **Clover** | The Clover Project 4.2 & 4.3 |
 
 ---
 
 ## Documentation & Links
 
-- **Changelog (`6.1.195 Keemun` → `6.1.196 Gyokuro v1.1`):** [Telegra.ph Changelog](https://telegra.ph/LiptonKernel-From-61195-Keemun-to-61196-Gyokuro-v11--Full-Changelog-12-24)
+- **Changelog (`6.1.195 Keemun` → `6.1.196 1.2-Kukicha`):** [Telegra.ph Changelog](https://telegra.ph/LiptonKernel-From-61195-Keemun-to-61196-Kukicha-v11--Full-Changelog-12-24)
 - **LiptonSU Overview & Architecture:** [Telegra.ph LiptonSU Guide](https://telegra.ph/LiptonSU--Architecture-Features-and-How-It-Works-12-24)
 - **In-tree Engineering Reports:** [`Documentation/lipton-public/`](Documentation/lipton-public) & [`Documentation/lipton-optimization/`](Documentation/lipton-optimization)
 - **Telegram Channel:** [https://t.me/LiptonKernel](https://t.me/LiptonKernel)
