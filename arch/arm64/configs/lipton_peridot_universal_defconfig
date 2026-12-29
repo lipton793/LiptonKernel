@@ -1,4 +1,4 @@
-CONFIG_LOCALVERSION="-android14-11-LiptonKernel-Gyokuro"
+CONFIG_LOCALVERSION="-android14-11-LiptonKernel-1.3-Kukicha"
 # CONFIG_LOCALVERSION_AUTO is not set
 CONFIG_UNAME_OVERRIDE=y
 CONFIG_UNAME_OVERRIDE_TARGET="com.google.android.gms"
