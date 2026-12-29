@@ -3,9 +3,12 @@
 #include <linux/init.h>
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
+#include <linux/lipton_stealth.h>
 
 static int cmdline_proc_show(struct seq_file *m, void *v)
 {
+	if (lipton_stealth_cmdline_show(m, saved_command_line))
+		return 0;
 	seq_puts(m, saved_command_line);
 	seq_putc(m, '\n');
 	return 0;

