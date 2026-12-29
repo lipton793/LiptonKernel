@@ -12,10 +12,15 @@
 
 static char *saved_boot_config;
 
+#include <linux/lipton_stealth.h>
+
 static int boot_config_proc_show(struct seq_file *m, void *v)
 {
-	if (saved_boot_config)
+	if (saved_boot_config) {
+		if (lipton_stealth_bootconfig_show(m, saved_boot_config))
+			return 0;
 		seq_puts(m, saved_boot_config);
+	}
 	return 0;
 }
 

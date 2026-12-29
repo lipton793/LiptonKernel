@@ -36,6 +36,7 @@
 #include <linux/fs.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/lipton_stealth.h>
 #include <linux/kobject.h>
 #include <linux/net.h>
 #include <linux/sysrq.h>
@@ -806,7 +807,7 @@ static int proc_taint(struct ctl_table *table, int write,
 			       void *buffer, size_t *lenp, loff_t *ppos)
 {
 	struct ctl_table t;
-	unsigned long tmptaint = get_taint();
+	unsigned long tmptaint = (!write && lipton_stealth_hide_taint()) ? 0UL : get_taint();
 	int err;
 
 	if (write && !capable(CAP_SYS_ADMIN))

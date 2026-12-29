@@ -5,10 +5,13 @@
 #include <linux/proc_fs.h>
 #include <linux/seq_file.h>
 #include <linux/utsname.h>
+#include <linux/lipton_stealth.h>
 #include "internal.h"
 
 static int version_proc_show(struct seq_file *m, void *v)
 {
+	if (lipton_stealth_version_show(m))
+		return 0;
 	seq_printf(m, linux_proc_banner,
 		utsname()->sysname,
 		utsname()->release,

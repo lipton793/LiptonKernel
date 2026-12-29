@@ -11,6 +11,7 @@
 #include <linux/nsproxy.h>
 #include <linux/security.h>
 #include <linux/fs_struct.h>
+#include <linux/lipton_stealth.h>
 #include <linux/sched/task.h>
 
 #include "proc/internal.h" /* only for get_proc_task() in ->open() */
@@ -104,6 +105,10 @@ static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)
 	struct mount *r = real_mount(mnt);
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
 	struct super_block *sb = mnt_path.dentry->d_sb;
+
+	/* lipton_stealth vfsmnt */
+	if (lipton_stealth_hide_mount(r->mnt_devname, mnt, sb))
+		return 0;
 	int err;
 
 	if (sb->s_op->show_devname) {
@@ -138,6 +143,10 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	struct mount *r = real_mount(mnt);
 	struct super_block *sb = mnt->mnt_sb;
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
+
+	/* lipton_stealth mountinfo */
+	if (lipton_stealth_hide_mount(r->mnt_devname, mnt, sb))
+		return 0;
 	int err;
 
 	seq_printf(m, "%i %i %u:%u ", r->mnt_id, r->mnt_parent->mnt_id,
@@ -160,14 +169,27 @@ static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)
 	show_mnt_opts(m, mnt);
 
 	/* Tagged fields ("foo:X" or "bar") */
-	if (IS_MNT_SHARED(r))
-		seq_printf(m, " shared:%i", r->mnt_group_id);
-	if (IS_MNT_SLAVE(r)) {
-		int master = r->mnt_master->mnt_group_id;
-		int dom = get_dominating_id(r, &p->root);
-		seq_printf(m, " master:%i", master);
-		if (dom && dom != master)
-			seq_printf(m, " propagate_from:%i", dom);
+	{
+		bool stealth_peer = lipton_stealth_enabled(LIPTON_STEALTH_MOUNTS) &&
+				    lipton_stealth_should_hide();
+		if (IS_MNT_SHARED(r)) {
+			int gid = stealth_peer ?
+				lipton_stealth_remap_peer_id(p->ns, r->mnt_group_id) :
+				r->mnt_group_id;
+			seq_printf(m, " shared:%i", gid);
+		}
+		if (IS_MNT_SLAVE(r)) {
+			int master = r->mnt_master->mnt_group_id;
+			int dom = get_dominating_id(r, &p->root);
+			int r_master = stealth_peer ?
+				lipton_stealth_remap_peer_id(p->ns, master) : master;
+			seq_printf(m, " master:%i", r_master);
+			if (dom && dom != master) {
+				int r_dom = stealth_peer ?
+					lipton_stealth_remap_peer_id(p->ns, dom) : dom;
+				seq_printf(m, " propagate_from:%i", r_dom);
+			}
+		}
 	}
 	if (IS_MNT_UNBINDABLE(r))
 		seq_puts(m, " unbindable");
@@ -200,6 +222,10 @@ static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)
 	struct mount *r = real_mount(mnt);
 	struct path mnt_path = { .dentry = mnt->mnt_root, .mnt = mnt };
 	struct super_block *sb = mnt_path.dentry->d_sb;
+
+	/* lipton_stealth vfsstat */
+	if (lipton_stealth_hide_mount(r->mnt_devname, mnt, sb))
+		return 0;
 	int err;
 
 	/* device */
