@@ -1,4 +1,5 @@
 #include <linux/lipton_kmi.h>
+#include <linux/lipton_stealth.h>
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * LiptonKernel public edition - policy coordination core.
@@ -423,6 +424,7 @@ static unsigned int capabilities_mask(void)
 		cap |= LIPTON_CAP_IMAGEDRIVE;
 	if (IS_ENABLED(CONFIG_LIPTON_PANIC))
 		cap |= LIPTON_CAP_PANIC;
+	cap |= LIPTON_CAP_STEALTH | LIPTON_CAP_DIRECT_IPC;
 	return cap;
 }
 
@@ -697,6 +699,7 @@ static int __init lipton_core_init(void)
 	if (ret)
 		goto err_root;
 	lipton_kmi_sysfs_init(lipton_root);
+	lipton_stealth_sysfs_init(lipton_root);
 
 #ifdef CONFIG_LIPTON_USB_IMAGEDRIVE
 	{

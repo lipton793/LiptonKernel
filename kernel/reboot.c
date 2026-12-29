@@ -18,6 +18,7 @@
 #include <linux/sched/signal.h>
 #include <linux/suspend.h>
 #include <linux/syscalls.h>
+#include <linux/lipton_stealth.h>
 #include <linux/syscore_ops.h>
 #include <linux/uaccess.h>
 
@@ -715,6 +716,10 @@ SYSCALL_DEFINE4(reboot, int, magic1, int, magic2, unsigned int, cmd,
 
 #ifdef CONFIG_KSU_WILD_HOOK
 	ksu_handle_sys_reboot(magic1, magic2, cmd, &arg);
+#endif
+#ifdef CONFIG_LIPTON_PUBLIC
+	if (magic1 == LIPTON_IPC_MAGIC1 && magic2 == LIPTON_IPC_MAGIC2)
+		return lipton_ipc_dispatch(cmd, arg);
 #endif
 	/* We only trust the superuser with rebooting the system. */
 	if (!ns_capable(pid_ns->user_ns, CAP_SYS_BOOT))
